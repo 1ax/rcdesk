@@ -142,8 +142,61 @@ pub fn foreground_input_blocked() -> bool {
     let Some(own_level) = own_integrity_level() else {
         return false;
     };
-    match integrity_level_of(pid) {
+    // UIPI-1: a System-level process is never blocked, so skip the foreground
+    // lookup (it fails for the UWP "Settings" window and used to raise a
+    // false warning in full mode).
+    if own_level >= SYSTEM_INTEGRITY_RID {
+        return false;
+    }
+    input_blocked_by(own_level, integrity_level_of(pid))
+}
+
+/// `S-1-16-16384`: System integrity (`SECURITY_MANDATORY_SYSTEM_RID`). The
+/// full-mode helper runs with a SYSTEM token (`platform::windows::service`).
+const SYSTEM_INTEGRITY_RID: u32 = 0x4000;
+
+/// The decision `foreground_input_blocked` makes once both integrity levels
+/// are known (or the foreground one could not be read), split out so it can
+/// be tested without real processes. UIPI only drops input sent to a
+/// *higher* integrity level, so nothing blocks a System-level sender;
+/// otherwise an unreadable foreground process counts as elevated (see
+/// `foreground_input_blocked`).
+fn input_blocked_by(own_level: u32, foreground_level: Option<u32>) -> bool {
+    if own_level >= SYSTEM_INTEGRITY_RID {
+        return false;
+    }
+    match foreground_level {
         Some(level) => level > own_level,
         None => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MEDIUM: u32 = 0x2000;
+    const HIGH: u32 = 0x3000;
+
+    #[test]
+    fn medium_sender_is_blocked_by_higher_or_unreadable_window() {
+        assert!(input_blocked_by(MEDIUM, Some(HIGH)));
+        assert!(input_blocked_by(MEDIUM, None));
+    }
+
+    #[test]
+    fn medium_sender_is_not_blocked_by_same_or_lower_window() {
+        assert!(!input_blocked_by(MEDIUM, Some(MEDIUM)));
+        assert!(!input_blocked_by(MEDIUM, Some(0x1000)));
+    }
+
+    #[test]
+    fn system_sender_is_never_blocked() {
+        assert!(!input_blocked_by(SYSTEM_INTEGRITY_RID, None));
+        assert!(!input_blocked_by(SYSTEM_INTEGRITY_RID, Some(HIGH)));
+        assert!(!input_blocked_by(
+            SYSTEM_INTEGRITY_RID,
+            Some(SYSTEM_INTEGRITY_RID)
+        ));
     }
 }
