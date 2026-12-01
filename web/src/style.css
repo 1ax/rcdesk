@@ -988,8 +988,20 @@ details.add-menu[hidden] {
   text-transform: none;
 }
 
+/* UI-13: a toast under the bar's left edge, over the video and out of the
+   layout -- in `.controls` the long UIPI text grew the bar from one row to
+   three and shifted the video each time the host's foreground window changed.
+   Wraps instead of an ellipsis: the reason matters to the user. */
 .input-blocked {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 12px;
+  z-index: 2;
+  max-width: min(560px, calc(100% - 24px));
+  border-radius: 10px;
+  pointer-events: none;
   color: var(--danger);
+  background: rgb(0 0 0 / 75%);
   text-transform: none;
 }
 
