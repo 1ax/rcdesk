@@ -1015,6 +1015,18 @@ mod tests {
         }
     }
 
+    /// Unblocks a `StaticScreenSource` when dropped. Declared after the
+    /// pipeline handle, it drops first, so a failed assertion ends the test
+    /// instead of hanging `PipelineHandle::drop` on the blocked capture
+    /// thread (Release 0.6.2: `refine_burst_is_capped` hung macOS CI 30 min).
+    struct UnblockOnDrop(Arc<(Mutex<bool>, Condvar)>);
+
+    impl Drop for UnblockOnDrop {
+        fn drop(&mut self) {
+            StaticScreenSource::unblock(&self.0);
+        }
+    }
+
     impl FrameSource for StaticScreenSource {
         fn next_frame(&mut self) -> Result<RawFrame, crate::capture::CaptureError> {
             if !self.served_first {
@@ -1207,6 +1219,7 @@ mod tests {
                 fps: 30,
             },
         );
+        let _unblock = UnblockOnDrop(Arc::clone(&stop_signal));
 
         // The one frame the source serves, plus possibly refine repeats
         // (P-frames) after it.
@@ -1254,6 +1267,7 @@ mod tests {
                 fps: 30,
             },
         );
+        let _unblock = UnblockOnDrop(Arc::clone(&stop_signal));
 
         let first = drain_for(&mut handle, Duration::from_millis(300));
         assert!(!first.is_empty(), "expected the served frame");
@@ -1298,6 +1312,7 @@ mod tests {
                 fps: 30,
             },
         );
+        let _unblock = UnblockOnDrop(Arc::clone(&stop_signal));
 
         // First real frame, then silence: a pulse must follow on its own.
         let frames = drain_until(&mut handle, Duration::from_secs(10), |f| f.len() >= 2);
@@ -1337,6 +1352,7 @@ mod tests {
                 fps: 30,
             },
         );
+        let _unblock = UnblockOnDrop(Arc::clone(&stop_signal));
 
         // The first frame, then an idle repeat well before the 1 s pulse.
         let head = drain_until(&mut handle, Duration::from_millis(900), |f| f.len() >= 2);
@@ -1399,17 +1415,27 @@ mod tests {
                 fps: 30,
             },
         );
+        let _unblock = UnblockOnDrop(Arc::clone(&stop_signal));
 
         let head = drain_until(&mut handle, Duration::from_secs(5), |f| !f.is_empty());
         assert_eq!(head.len(), 1, "expected the first frame");
-        // Burst: REFINE_MAX_REPEATS repeats at <= 10 fps (~1.5 s), then at
-        // most the 1 s pulses within the window.
+        // Burst: REFINE_MAX_REPEATS repeats at <= 10 fps (~1.5 s). Waited
+        // for by condition, not a fixed window: a slow CI runner may need
+        // longer to finish it.
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while handle.stats.idle_repeats.load(Ordering::Relaxed) < u64::from(REFINE_MAX_REPEATS)
+            && Instant::now() < deadline
+        {
+            let _ = drain_for(&mut handle, Duration::from_millis(50));
+        }
+        let burst = handle.stats.idle_repeats.load(Ordering::Relaxed);
+        assert!(
+            burst >= u64::from(REFINE_MAX_REPEATS),
+            "expected a full burst of {REFINE_MAX_REPEATS} repeats, got {burst}"
+        );
+        // After the burst only the 1 s pulses may follow.
         let _ = drain_for(&mut handle, Duration::from_millis(2500));
         let repeats = handle.stats.idle_repeats.load(Ordering::Relaxed);
-        assert!(
-            repeats >= u64::from(REFINE_MAX_REPEATS),
-            "expected a full burst of {REFINE_MAX_REPEATS} repeats, got {repeats}"
-        );
         assert!(
             repeats <= u64::from(REFINE_MAX_REPEATS) + 3,
             "burst must be capped, got {repeats} repeats"
@@ -1443,6 +1469,7 @@ mod tests {
                 fps: 30,
             },
         );
+        let _unblock = UnblockOnDrop(Arc::clone(&stop_signal));
 
         let frames = drain_for(&mut handle, Duration::from_millis(2500));
         assert!(
