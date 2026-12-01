@@ -802,7 +802,7 @@ describe("downloadFileName", () => {
   });
 
   it("truncates a long name without extension to exactly 150", () => {
-    expect(downloadFileName("б".repeat(300)).length).toBe(150);
+    expect(downloadFileName("b".repeat(300)).length).toBe(150);
   });
 
   it("replaces U+202F and U+00A0 with a plain space", () => {
@@ -828,6 +828,43 @@ describe("downloadFileName", () => {
 
   it("leaves an ordinary name alone", () => {
     expect(downloadFileName("report.docx")).toBe("report.docx");
+  });
+
+  const utf8 = (s: string): number => new TextEncoder().encode(s).length;
+
+  it("fits a long Cyrillic name into 200 UTF-8 bytes (network drive)", () => {
+    const name =
+      "Комплект для печати - Исковое заявление Трошина М.А. к ООО УК Партнер с приложениями 1-11 (залив кв. 59 Ольшанского 35, Промышленный райсуд Курска).pdf";
+    expect(name.length).toBe(151);
+    const out = downloadFileName(name);
+    expect(utf8(out)).toBeLessThanOrEqual(200);
+    expect(utf8(out + ".crdownload")).toBeLessThanOrEqual(255);
+    expect(out.endsWith(".pdf")).toBe(true);
+    expect(out.startsWith("Комплект для печати - Исковое заявление")).toBe(true);
+  });
+
+  it("truncates a name under 150 characters but over 200 bytes", () => {
+    const name = "ж".repeat(120) + ".docx";
+    const out = downloadFileName(name);
+    expect(out).toBe("ж".repeat(97) + ".docx");
+    expect(utf8(out)).toBe(199);
+  });
+
+  it("keeps a Cyrillic name of exactly 200 bytes", () => {
+    const name = "ж".repeat(98) + ".pdf";
+    expect(utf8(name)).toBe(200);
+    expect(downloadFileName(name)).toBe(name);
+  });
+
+  it("does not split a 4-byte emoji at the byte limit", () => {
+    const out = downloadFileName("😀".repeat(60) + ".txt");
+    expect(utf8(out)).toBeLessThanOrEqual(200);
+    expect(out).toBe("😀".repeat(49) + ".txt");
+  });
+
+  it("cuts a long name without extension to 200 bytes", () => {
+    const out = downloadFileName("б".repeat(120));
+    expect(out).toBe("б".repeat(100));
   });
 });
 

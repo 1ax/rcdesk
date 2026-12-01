@@ -370,15 +370,42 @@ export function downloadFailLabel(
  */
 export const MAX_DOWNLOAD_NAME_CHARS = 150;
 
+/**
+ * Longest download name, in UTF-8 bytes. A Samba share or NAS (ext4, btrfs)
+ * limits a name to 255 bytes, and Cyrillic takes 2 bytes per letter: a
+ * 150-letter name was 260 bytes, 271 with `.crdownload`, and the download into
+ * "Загрузки" on a network drive was interrupted. 200 leaves room for
+ * `.crdownload` (11) and a " (12)" duplicate suffix.
+ */
+export const MAX_DOWNLOAD_NAME_BYTES = 200;
+
 /** Longest extension (with the dot) kept when a long name is truncated. */
 const MAX_KEPT_EXT_CHARS = 16;
+
+function utf8Bytes(s: string): number {
+  return new TextEncoder().encode(s).length;
+}
+
+/** Longest prefix of `s` within both limits, cut on a code point boundary. */
+function fitPrefix(s: string, maxChars: number, maxBytes: number): string {
+  let out = "";
+  let bytes = 0;
+  for (const cp of s) {
+    const b = utf8Bytes(cp);
+    if (out.length + cp.length > maxChars || bytes + b > maxBytes) break;
+    out += cp;
+    bytes += b;
+  }
+  return out;
+}
 
 /**
  * File name safe to hand to `a.download` (slices I9a, I9b). macOS puts U+202F
  * (narrow no-break space) into localized dates, and Chrome on Windows aborts
  * such downloads. Normalizes to NFC, turns every space separator into a plain
  * space, drops control/format characters, trims; falls back to "file". Names
- * over MAX_DOWNLOAD_NAME_CHARS are truncated, keeping the extension.
+ * over MAX_DOWNLOAD_NAME_CHARS UTF-16 units or MAX_DOWNLOAD_NAME_BYTES UTF-8
+ * bytes are truncated, keeping the extension.
  */
 export function downloadFileName(name: string): string {
   let cleaned = name
@@ -386,12 +413,15 @@ export function downloadFileName(name: string): string {
     .replace(/\p{Zs}/gu, " ")
     .replace(/[\p{Cc}\p{Cf}]/gu, "")
     .trim();
-  if (cleaned.length > MAX_DOWNLOAD_NAME_CHARS) {
+  if (cleaned.length > MAX_DOWNLOAD_NAME_CHARS || utf8Bytes(cleaned) > MAX_DOWNLOAD_NAME_BYTES) {
     const dot = cleaned.lastIndexOf(".");
     const ext = dot > 0 && cleaned.length - dot <= MAX_KEPT_EXT_CHARS ? cleaned.slice(dot) : "";
-    let base = cleaned.slice(0, MAX_DOWNLOAD_NAME_CHARS - ext.length);
-    const last = base.charCodeAt(base.length - 1);
-    if (last >= 0xd800 && last <= 0xdbff) base = base.slice(0, -1);
+    const stem = ext === "" ? cleaned : cleaned.slice(0, dot);
+    const base = fitPrefix(
+      stem,
+      MAX_DOWNLOAD_NAME_CHARS - ext.length,
+      MAX_DOWNLOAD_NAME_BYTES - utf8Bytes(ext),
+    );
     cleaned = base.trimEnd() + ext;
   }
   return cleaned === "" ? "file" : cleaned;
