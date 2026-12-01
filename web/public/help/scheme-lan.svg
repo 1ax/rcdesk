@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 400" width="900" height="400" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+  <rect width="900" height="400" rx="12" fill="#121419"/>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#8b909c"/>
+    </marker>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#4caf7d"/>
+    </marker>
+  </defs>
+
+  <!-- сервер в интернете -->
+  <rect x="330" y="20" width="240" height="66" rx="10" fill="#16181d" stroke="#4f8cff"/>
+  <text x="450" y="49" fill="#e7e9ee" font-size="17" font-weight="600" text-anchor="middle">rcdesk.app</text>
+  <text x="450" y="71" fill="#8b909c" font-size="13" text-anchor="middle">в интернете: вход и «знакомство»</text>
+
+  <!-- локальная сеть -->
+  <rect x="40" y="130" width="820" height="250" rx="14" fill="none" stroke="#2a2d34" stroke-dasharray="6 5"/>
+  <text x="60" y="156" fill="#8b909c" font-size="13">ваша локальная сеть (один роутер)</text>
+
+  <rect x="395" y="150" width="110" height="44" rx="8" fill="#16181d" stroke="#2a2d34"/>
+  <text x="450" y="177" fill="#e7e9ee" font-size="14" text-anchor="middle">роутер</text>
+
+  <!-- служебный канал: роутер ↔ сервер -->
+  <line x1="450" y1="148" x2="450" y2="92" stroke="#8b909c" stroke-width="1.6" stroke-dasharray="5 4" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="464" y="118" fill="#8b909c" font-size="12">1. служебные сообщения, пара секунд</text>
+
+  <rect x="80" y="236" width="210" height="76" rx="10" fill="#16181d" stroke="#2a2d34"/>
+  <text x="185" y="268" fill="#e7e9ee" font-size="15" font-weight="600" text-anchor="middle">Браузер</text>
+  <text x="185" y="290" fill="#8b909c" font-size="13" text-anchor="middle">ноутбук, телефон</text>
+
+  <rect x="610" y="236" width="210" height="76" rx="10" fill="#16181d" stroke="#2a2d34"/>
+  <text x="715" y="268" fill="#e7e9ee" font-size="15" font-weight="600" text-anchor="middle">Компьютер с rcdesk</text>
+  <text x="715" y="290" fill="#8b909c" font-size="13" text-anchor="middle">Windows или Mac</text>
+
+  <!-- устройства ↔ роутер (служебное) -->
+  <path d="M185 234 C 185 196, 300 172, 391 172" fill="none" stroke="#8b909c" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#a)"/>
+  <path d="M715 234 C 715 196, 600 172, 509 172" fill="none" stroke="#8b909c" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#a)"/>
+
+  <!-- прямой поток -->
+  <text x="450" y="262" fill="#4caf7d" font-size="13" font-weight="600" text-anchor="middle">2. экран, мышь, файлы</text>
+  <line x1="296" y1="274" x2="604" y2="274" stroke="#4caf7d" stroke-width="3.5" marker-start="url(#g)" marker-end="url(#g)"/>
+  <text x="450" y="296" fill="#4caf7d" font-size="13" font-weight="600" text-anchor="middle">напрямую внутри сети</text>
+
+  <text x="450" y="352" fill="#8b909c" font-size="13" text-anchor="middle">Видео не выходит в интернет · зашифровано между браузером и компьютером · задержка 1–5 мс</text>
+</svg>
