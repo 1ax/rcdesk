@@ -617,6 +617,7 @@ details.add-menu[hidden] {
    it never covers a pixel of the remote screen; `#session-bar-handle` below
    is its collapsed replacement, also a layout element. */
 .session-bar {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1047,8 +1048,24 @@ details.add-menu[hidden] {
   color: #fff;
 }
 
+/* A toast just under the bar, over the video, out of the layout: in
+   `.controls` a note like "Скачано: <150-char name>" wrapped the buttons,
+   grew the bar from 40 to 110px and shifted every button. One line, cut with
+   an ellipsis; `pointer-events: none` so it never
+   takes a click meant for the remote screen (the reason for slice 3.5g). */
 .clipboard-note {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 12px;
+  z-index: 2;
+  max-width: min(480px, calc(100% - 24px));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
   text-transform: none;
+  color: var(--text);
+  background: rgb(0 0 0 / 75%);
 }
 
 .fullscreen-note {
