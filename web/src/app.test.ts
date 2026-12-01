@@ -61,6 +61,11 @@ describe("downloadBlockHtml (slice 4.3e)", () => {
     expect(html).toContain(`href="${base}"`);
   });
 
+  it("links to the user guide outside the collapsed notes", () => {
+    expect(html).toContain('href="/help.html"');
+    expect(html.indexOf('href="/help.html"')).toBeLessThan(html.indexOf("<details"));
+  });
+
   it("explains the unsigned-installer warnings", () => {
     expect(html).toContain("SmartScreen");
     expect(html).toContain("Всё равно открыть");

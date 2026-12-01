@@ -21,6 +21,8 @@ export default defineConfig({
       input: {
         main: fileURLToPath(new URL("./index.html", import.meta.url)),
         admin: fileURLToPath(new URL("./admin.html", import.meta.url)),
+        // Third entry: the user guide at /help.html (static, no JS).
+        help: fileURLToPath(new URL("./help.html", import.meta.url)),
       },
     },
   },

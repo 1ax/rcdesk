@@ -276,6 +276,7 @@ export function downloadBlockHtml(): string {
             <a href="${DOWNLOAD_BASE}/latest/download/rcdesk-setup.exe">Windows</a>
             <a href="${DOWNLOAD_BASE}/latest/download/rcdesk-macos.pkg">macOS (Apple Silicon)</a>
           </p>
+          <p class="download-note"><a href="/help.html">Инструкция по использованию</a></p>
           <details class="download-help">
             <summary>Не запускается?</summary>
             <p class="download-note">Windows: установщик не подписан — SmartScreen: «Подробнее → Выполнить в любом случае».</p>

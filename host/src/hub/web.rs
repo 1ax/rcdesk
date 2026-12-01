@@ -45,6 +45,7 @@ pub fn content_type(path: &str) -> &'static str {
         "webmanifest" => "application/manifest+json",
         "json" | "map" => "application/json",
         "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
         "svg" => "image/svg+xml",
         "ico" => "image/x-icon",
         "txt" => "text/plain; charset=utf-8",
@@ -216,6 +217,12 @@ mod tests {
         assert_eq!(manifest.cache_control, "no-cache");
         let icon = lookup(FILES, "/favicon.svg").expect("icon");
         assert_eq!(icon.content_type, "image/svg+xml");
+    }
+
+    #[test]
+    fn jpeg_screenshots_of_help_page_have_image_mime() {
+        assert_eq!(content_type("help/home.jpg"), "image/jpeg");
+        assert_eq!(content_type("help/x.jpeg"), "image/jpeg");
     }
 
     #[test]
