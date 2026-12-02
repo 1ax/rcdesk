@@ -87,7 +87,10 @@
   удалены, `SignedOut`, `ad_users` цел; DC недоступен — ничего; `sessions.actor` (в v10, v11 не заводили);
   `prune_empty_owners` не трогает AD-владельцев. Фикс AD-1a: `merge_anonymous_owner` не глотает AD-владельца. Гейты:
   server lib `223 passed; 0 failed; 2 ignored`, bin `6`, signaling `116 passed`, host `674 passed; 0 failed; 4 ignored`,
-  proto `119`; live-тесты `ad_live_*` 2 ok. Отзыв не рвёт уже идущий видеосеанс (как `RevokeBrowser`) — вопрос владельцу.
+  proto `119`; live-тесты `ad_live_*` 2 ok. Отзыв не рвёт уже идущий видеосеанс (как `RevokeBrowser`) — владелец: «рвать» →
+- **AD-1c ✅ (`d2f9e86`):** `revoke_owner` шлёт `Bye` хосту и клиенту сеансов владельца (принадлежность — `client_tx` среди
+  `owner_watchers`), хост свободен, `sessions.end_reason = revoked`. server lib `225 passed; 0 failed; 2 ignored`,
+  signaling `116`, host `674 passed; 0 failed; 4 ignored`.
 
 **2026-12-01 (поздний вечер): TURN-443 — решение владельца «оставить как есть» (не долг).**
 - Разведка: у VPS один IPv4, 443 (v4 и v6) занят nginx FastPanel; nginx 1.30.8 с `stream`/`ssl_preread`; на SNI
