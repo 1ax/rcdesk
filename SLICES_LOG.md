@@ -98,7 +98,13 @@
   `RCDESK_WEB_DIR` (в память, симлинки пропускаются); в HTTPS-режиме без TURN и без явного `RCDESK_STUN_URLS` ICE пуст.
   Фича `https` пока не в default (решить в AD-2b с образом). Гейты: server lib `250 passed; 0 failed; 2 ignored`,
   tests/https `1`, signaling `116`, host lib `659 passed; 0 failed; 4 ignored` (−15 переехали), hub `2`; clippy в
-  четырёх наборах фич чисто. **Windows CI не прогонялся** — нужен push `wip/ad`.
+  четырёх наборах фич чисто. Windows CI `wip/ad` `46825432011` — зелёный на трёх ОС.
+- **AD-2b ✅ (`419a32d`):** `https` в default; Dockerfile — стадия `node:22-bookworm-slim` → `/srv/web` (образ 181 МБ arm64,
+  сборка 2:44); прод-режим образа: `/healthz` ok, `/` 404. `infra/local/` (compose 443→8443, `.env.example`, README
+  админу, `tls/` в `.gitignore`), раздел `#ad` в `help.html`. Живьём: локальный режим рядом с `rcdesk-ad` — healthy,
+  `active directory login: true`, `/` и `/help.html` 200. Хост: `rcdesk-setup.exe /VERYSILENT /SERVER=<имя>:443`
+  (без порта ставится 8443), сертификат — TOFU. Гейты: server lib `250`, host lib `659`, web `Tests  641 passed (641)`.
+  Разрешение владельца: push `wip/ad` до конца слайса.
 
 **2026-12-01 (поздний вечер): TURN-443 — решение владельца «оставить как есть» (не долг).**
 - Разведка: у VPS один IPv4, 443 (v4 и v6) занят nginx FastPanel; nginx 1.30.8 с `stream`/`ssl_preread`; на SNI
