@@ -115,7 +115,17 @@
   «Сеанс входа завершён», токен стёрт; журнал `support1 (Иван Петров) | revoked`; после `enable` вход `TESTRC\support1` —
   тот же владелец. Firefox 157 (geckodriver): вход `support1@test.rcdesk.lan` + сеанс 1280×720. Яндекс (Chromium) не
   проверялся отдельно. Скриншоты `ad-login.jpg`/`ad-list.jpg` (`c346167`, имя Mac подменено на `BUH-PC-07`).
-- **Осталось:** AD-4 окно «Разрешить?» на хосте (одна настройка на сервер), AD-5 GPO-сценарий; проверка на настоящем AD —
+- **AD-4a ✅ (`21cf426`):** `RCDESK_AD_CONFIRM=1` (только в AD-режиме) → `PeerJoined.consent_from` (имя AD) +
+  `Joined.awaiting_consent`; хост до сеанса спрашивает (`platform::consent`): Windows `WTSSendMessageW` Да/Нет, «Нет» по
+  умолчанию (у MessageBox нет «без кнопки по умолчанию» — отступление от развилки 3а, сообщено владельцу); macOS
+  `osascript` без default button, имя через argv. 30 с → `Bye ConsentTimeout`, «Нет» → `ConsentDeclined`; заблокирован/никто
+  не вошёл → без вопроса; тот же человек — без вопроса, пока сеанс идёт и 120 с после. Гейты: host lib `680 passed; 4
+  ignored`, server lib `254 passed; 2 ignored`, signaling `118 passed`, proto `121 passed`; CI 46851347517 зелёный (Windows).
+- **AD-4b ✅ (`7499eec`):** баннер «Ждём разрешения пользователя компьютера (до 30 секунд)…» (не при автовосстановлении),
+  тексты отказа/молчания; help.html `#ad`, README и `.env.example`. Web `Tests  661 passed (661)`.
+  **Не проверено вживую:** окно на Windows и Mac; определение экрана блокировки на Windows в лёгком режиме
+  (`OpenInputDesktop` → ACCESS_DENIED считается «не Default») — на COMPAX после выпуска. Скриншота окна в help нет.
+- **Осталось:** AD-5 GPO-сценарий; живая проверка окна; проверка на настоящем AD —
   у заказчика (AD CS-сертификат, LDAPS 636, TOFU хоста при сертификате AD CS). Ветка `wip/ad` → `main` — по слову владельца.
 
 **2026-12-01 (поздний вечер): TURN-443 — решение владельца «оставить как есть» (не долг).**
