@@ -27,13 +27,22 @@ const READY_QUEUE: usize = 64;
 /// (WebSocket идёт по HTTP/1.1).
 pub fn server_config(cert_der: Vec<u8>, key_der: Vec<u8>) -> Result<Arc<ServerConfig>> {
     let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key_der));
+    server_config_chain(vec![CertificateDer::from(cert_der)], key)
+}
+
+/// То же для цепочки сертификатов (лист первым) и закрытого ключа в любом
+/// из форматов DER (PKCS#8, PKCS#1, SEC1) -- для PEM-файлов от AD CS.
+pub fn server_config_chain(
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+) -> Result<Arc<ServerConfig>> {
     let mut config = ServerConfig::builder_with_provider(Arc::new(
         tokio_rustls::rustls::crypto::ring::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .context("rustls: версии протокола")?
     .with_no_client_auth()
-    .with_single_cert(vec![CertificateDer::from(cert_der)], key)
+    .with_single_cert(chain, key)
     .context("rustls: сертификат хаба")?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Arc::new(config))

@@ -1,4 +1,4 @@
-//! Самоподписанный сертификат LAN-хаба (D47-3).
+//! Самоподписанный сертификат LAN-хаба (D47-3) и HTTPS-режима сервера (AD-2a).
 //!
 //! Ключ ECDSA P-256 живёт в `<data_dir>/hub-key.pem`, сертификат на нём -- в
 //! `<data_dir>/hub-cert.der`; оба создаются один раз. Сертификат тоже хранится,
@@ -11,8 +11,9 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
+pub use rcgen::KeyPair;
 use rcgen::{
-    date_time_ymd, CertificateParams, DnType, ExtendedKeyUsagePurpose, KeyPair, KeyUsagePurpose,
+    date_time_ymd, CertificateParams, DnType, ExtendedKeyUsagePurpose, KeyUsagePurpose,
     PublicKeyData,
 };
 use sha2::{Digest, Sha256};
@@ -21,6 +22,8 @@ use sha2::{Digest, Sha256};
 pub const KEY_FILE: &str = "hub-key.pem";
 /// Имя файла сертификата (DER) в каталоге данных хаба.
 pub const CERT_FILE: &str = "hub-cert.der";
+/// Штамп набора имён сертификата (только режим HTTPS сервера, см. `load_identity_with`).
+pub const NAMES_FILE: &str = "cert-names.txt";
 /// Срок сертификата: десять лет, чтобы исключение в браузере не сгорало.
 const CERT_VALIDITY_DAYS: i64 = 3650;
 
@@ -37,19 +40,44 @@ pub struct HubIdentity {
 /// сертификат берётся, только если он выпущен на этот ключ; иначе (нет файла,
 /// мусор, ключ заменён) выпускается и сохраняется новый.
 pub fn load_identity(data_dir: &Path, computer_name: &str) -> Result<HubIdentity> {
+    load_identity_with(data_dir, None, |key| generate_cert(key, computer_name))
+}
+
+/// Как [`load_identity`], но сертификат выпускает `issue`. `stamp` -- отпечаток
+/// набора имён в сертификате (например, SAN через запятую): он хранится в
+/// `cert-names.txt` рядом, и сохранённый сертификат берётся, только если
+/// штамп совпал (иначе при смене имён остался бы сертификат со старым SAN).
+/// `None` -- штамп не проверяется (поведение хаба).
+pub fn load_identity_with(
+    data_dir: &Path,
+    stamp: Option<&str>,
+    issue: impl FnOnce(&KeyPair) -> Result<Vec<u8>>,
+) -> Result<HubIdentity> {
     let key = load_or_create_key(&data_dir.join(KEY_FILE))?;
     let fingerprint = key_fingerprint(&key);
     let cert_path = data_dir.join(CERT_FILE);
+    let stamp_path = data_dir.join(NAMES_FILE);
+    let stamp_ok = stamp.is_none_or(|want| {
+        std::fs::read_to_string(&stamp_path).is_ok_and(|have| have.trim() == want)
+    });
     let cert_der = match std::fs::read(&cert_path) {
-        Ok(der) if cert_spki_sha256_hex(&der).as_deref() == Some(fingerprint.as_str()) => der,
+        Ok(der)
+            if stamp_ok && cert_spki_sha256_hex(&der).as_deref() == Some(fingerprint.as_str()) =>
+        {
+            der
+        }
         _ => {
-            let der = generate_cert(&key, computer_name)?;
+            let der = issue(&key)?;
             std::fs::write(&cert_path, &der).with_context(|| {
                 format!(
                     "не удалось записать сертификат хаба {}",
                     cert_path.display()
                 )
             })?;
+            if let Some(want) = stamp {
+                std::fs::write(&stamp_path, format!("{want}\n"))
+                    .with_context(|| format!("не удалось записать {}", stamp_path.display()))?;
+            }
             der
         }
     };
@@ -129,6 +157,12 @@ pub fn generate_cert(key: &KeyPair, computer_name: &str) -> Result<Vec<u8>> {
     {
         names.push(extra.to_string());
     }
+    generate_cert_for_names(key, names)
+}
+
+/// Самоподписанный сертификат на `key` с заданным списком SAN: строки,
+/// разбираемые как IP-адрес, попадают в SAN как IP, остальные -- как DNS-имена.
+pub fn generate_cert_for_names(key: &KeyPair, names: Vec<String>) -> Result<Vec<u8>> {
     let mut params = CertificateParams::new(names).context("некорректные SAN сертификата")?;
     params
         .distinguished_name

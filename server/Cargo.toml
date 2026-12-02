@@ -19,6 +19,9 @@ passkeys = ["dep:webauthn-rs"]
 smtp = ["dep:lettre"]
 # Вход техподдержки доменной учёткой через LDAPS (слайс AD, D94).
 ad = ["dep:ldap3", "dep:rustls"]
+# HTTPS-слушатель, самоподписанный сертификат и раздача веб-клиента (LAN-хаб
+# хоста и режим `RCDESK_HTTPS_PORT` бинарника, AD-2a). Не в default.
+https = ["dep:tokio-rustls", "dep:rcgen", "dep:rustls"]
 
 [dependencies]
 axum = { workspace = true }
@@ -40,6 +43,8 @@ argon2 = { workspace = true }
 lettre = { version = "0.11.23", optional = true, default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls-tls"] }
 ldap3 = { version = "0.12.1", optional = true, default-features = false, features = ["tls-rustls-ring"] }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["ring", "tls12"] }
+rcgen = { version = "0.14", optional = true, default-features = false, features = ["crypto", "pem", "ring"] }
 webauthn-rs = { version = "0.5.5", optional = true, features = ["conditional-ui"] }
 
 [dev-dependencies]

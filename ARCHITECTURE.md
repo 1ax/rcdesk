@@ -858,6 +858,13 @@ domain mode`. Отзыв — фоновая перепроверка раз в 5
 `objectGUID`): не допущен — все токены удалены и соединения получают `SignedOut`; контроллер недоступен — ничего не
 отзывается. Отзыв также обрывает идущие сеансы владельца (соединения-наблюдатели): хост и клиент получают `Bye`,
 строка `sessions` закрывается с `end_reason = 'revoked'`, хост свободен. Журнал: `sessions.actor` — снимок `sam (Имя)`; `prune_empty_owners` AD-владельцев не трогает.
+AD-2a (сделано): «один контейнер» — `rcdesk-server` сам отдаёт HTTPS и веб-клиент на общем с LAN-хабом коде
+(`server/src/https/`: TLS-слушатель, самоподписанный сертификат, раздача статики; фича `https`, не в default).
+Режим включает `RCDESK_HTTPS_PORT` (HTTP на `RCDESK_PORT` остаётся для healthcheck); сертификат — пара PEM
+`RCDESK_TLS_CERT` + `RCDESK_TLS_KEY` (только вместе, например от AD CS) либо самоподписанный в `<каталог БД>/tls/`
+(SAN — `localhost` и `RCDESK_PUBLIC_NAMES`, по умолчанию имя хоста ОС; смена имён перевыпускает сертификат на том же ключе,
+отпечаток SPKI пишется в лог); `RCDESK_WEB_DIR` — каталог `web/dist`, читаемый в память при старте (симлинки не
+разыменовываются). В этом режиме без TURN публичный STUN по умолчанию отключается (явный `RCDESK_STUN_URLS` остаётся).
 
 **LAN-хаб (D47, решения владельца 2026-10-25).** Для изолированной сети без интернета один
 компьютер (в первую очередь Windows, только полный режим) — хост и сигнальный сервер сразу:
@@ -993,9 +1000,10 @@ domain mode`. Отзыв — фоновая перепроверка раз в 5
 | rpassword 7 | host | скрытый ввод пароля в терминале для `rcdesk-host password set` (macOS + Windows) |
 | rand_core 0.6 (getrandom) | host | `OsRng` для трейтов `rand_core` 0.6, над которыми обобщён opaque-ke 4.0 (реэкспорт `opaque_ke::rand` без фичи `getrandom` `OsRng` не даёт; воркспейсный `rand` 0.10 — другой мажор трейтов) |
 | @serenity-kit/opaque 1.1 | web | клиентская сторона OPAQUE (3.2d) — `opaque-ke` 4.0 в WASM, первая runtime-зависимость web |
+| tokio-rustls 0.26 (ring, tls12) | server (фича `https`, AD-2a) | TLS-слушатель LAN-хаба и режима HTTPS; тот же крейт, что у хоста ниже, версии и фичи совпадают |
 | tokio-rustls 0.26 (ring, tls12), webpki-roots 1.0, httparse 1 | host | уже в графе через tokio-tungstenite, прямыми — для проверки обновлений (4.3d): ручной `HEAD` к github.com без нового крейта |
 | ring 0.17 | host | уже в графе через rustls, прямой — проверка подписи ed25519 манифеста обновления `rcdesk-update.json` (D50b); ключ подписи — секрет `RELEASE_SIGN_KEY` окружения `release`, два открытых (боевой + резервный) зашиты в `update_verify.rs` (слайс G) |
 | winresource 0.1.34 | host (Windows, build) | иконка и VERSIONINFO exe (4.3b); актуальная на crates.io, поддерживаемый форк-наследник `winres`, умеет `.ico` + строки версии через `rc.exe` MSVC |
-| rcdesk-server (path, `default-features = false`), axum 0.8 (из workspace) | host | LAN-хаб (D47-3): сигнальный сервер библиотекой внутри хоста (`lan_hub_app`) + раздача вшитого `web/dist` фоллбэком роутера; TLS — свой `axum::serve::Listener` поверх `tokio-rustls` (обёртка `tap_io` ради `ConnectInfo`), без `hyper-util`/`tower-http`. Веб-клиент вшивает `host/build.rs` (`include_bytes!`, без `include_dir`); `RCDESK_REQUIRE_WEB=1` в релизной сборке |
-| rcgen 0.14 (crypto, pem, ring; без default) | host | самоподписанный сертификат LAN-хаба (D47-3), ключ P-256; уже в графе через webrtc, провайдер ring — без aws-lc-rs |
+| rcdesk-server (path, `default-features = false`, `features = ["https"]`), axum 0.8 (из workspace) | host | LAN-хаб (D47-3): сигнальный сервер библиотекой внутри хоста (`lan_hub_app`) + раздача вшитого `web/dist` фоллбэком роутера; TLS, самоподписанный сертификат и раздача статики — общий код в `rcdesk-server` за фичей `https` (AD-2a); TLS — свой `axum::serve::Listener` поверх `tokio-rustls` (обёртка `tap_io` ради `ConnectInfo`), без `hyper-util`/`tower-http`. Веб-клиент вшивает `host/build.rs` (`include_bytes!`, без `include_dir`); `RCDESK_REQUIRE_WEB=1` в релизной сборке |
+| rcgen 0.14 (crypto, pem, ring; без default) | server (фича `https`; хост — через неё) | самоподписанный сертификат LAN-хаба (D47-3) и режима HTTPS сервера (AD-2a), ключ P-256; уже в графе через webrtc, провайдер ring — без aws-lc-rs |
 | Inno Setup 6.7.1 | CI (Windows), инструмент сборки | компилятор установщика `installer/windows/rcdesk.iss` (4.3b); не зависимость кода, ставится в CI через `choco install innosetup --version 6.7.1`, `iscc` собирает `rcdesk-setup.exe` |

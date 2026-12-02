@@ -5,6 +5,8 @@ pub mod admin;
 pub mod app;
 pub mod db;
 pub mod devices;
+#[cfg(feature = "https")]
+pub mod https;
 pub mod ice;
 pub mod ip_limit;
 pub mod mail;

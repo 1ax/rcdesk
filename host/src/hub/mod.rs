@@ -12,8 +12,7 @@
 //!
 //! Платформенного кода здесь нет.
 
-pub mod cert;
-pub mod tls;
+pub use rcdesk_server::https::{cert, tls};
 pub mod web;
 
 use std::future::Future;

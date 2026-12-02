@@ -1040,7 +1040,7 @@ mod tests {
     }
 
     fn self_signed() -> (rustls::pki_types::CertificateDer<'static>, String) {
-        let key = rcgen::KeyPair::generate().unwrap();
+        let key = crate::hub::cert::KeyPair::generate().unwrap();
         let der = crate::hub::cert::generate_cert(&key, "test-pc").unwrap();
         let fp = crate::hub::cert::key_fingerprint(&key);
         (rustls::pki_types::CertificateDer::from(der), fp)

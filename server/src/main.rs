@@ -60,6 +60,13 @@ rcdesk-server: сигнальный сервер rcdesk (удалённый ра
   RCDESK_AD_BIND_DN        служебная учётка только для чтения (DN или UPN); обязателен при RCDESK_AD_URL
   RCDESK_AD_BIND_PASSWORD  пароль служебной учётки; обязателен при RCDESK_AD_URL
   RCDESK_AD_CA_FILE        PEM с корневым сертификатом AD (без него — системное хранилище)
+  RCDESK_HTTPS_PORT        порт HTTPS (0.0.0.0); включает режим HTTPS (нужна сборка с фичей https), HTTP на RCDESK_PORT остаётся;
+                           без TURN публичный STUN по умолчанию в этом режиме отключается
+  RCDESK_TLS_CERT          PEM с цепочкой сертификатов (лист первым); задаётся вместе с RCDESK_TLS_KEY
+  RCDESK_TLS_KEY           PEM с закрытым ключом; без пары CERT/KEY сертификат самоподписанный
+                           и хранится в <каталог RCDESK_DB_PATH>/tls
+  RCDESK_PUBLIC_NAMES      имена и IP через запятую для SAN самоподписанного сертификата (по умолчанию имя хоста ОС)
+  RCDESK_WEB_DIR           каталог собранного веб-клиента (web/dist) для раздачи по HTTPS
   RUST_LOG                 уровень логов tracing (по умолчанию info)
 ";
 
@@ -106,6 +113,14 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or(8080);
 
     let db_path = std::env::var("RCDESK_DB_PATH").unwrap_or_else(|_| "rcdesk.db".to_string());
+    // AD-2a: режим HTTPS читаем до открытия БД и занятия портов -- ошибка
+    // настройки (например, только CERT без KEY) обрывает старт сразу.
+    #[cfg(feature = "https")]
+    let https = rcdesk_server::https::HttpsSettings::from_env(std::path::Path::new(&db_path))?;
+    #[cfg(not(feature = "https"))]
+    if std::env::var("RCDESK_HTTPS_PORT").is_ok_and(|v| !v.trim().is_empty()) {
+        anyhow::bail!("RCDESK_HTTPS_PORT задан, но сервер собран без фичи https");
+    }
     tracing::info!("opening database at {db_path}");
     let db = Db::open(std::path::Path::new(&db_path))?;
 
@@ -131,21 +146,56 @@ async fn main() -> anyhow::Result<()> {
     }
     let admin_emails = admin_emails_from_env();
     tracing::info!("admins configured: {}", admin_emails.len());
-    let service = app_with_directory(
+    // Локальный режим (RCDESK_HTTPS_PORT): без TURN ни STUN, ни TURN наружу.
+    #[cfg(feature = "https")]
+    let ice = if https.is_some() {
+        IceConfig::from_env_local()
+    } else {
+        IceConfig::from_env()
+    };
+    #[cfg(not(feature = "https"))]
+    let ice = IceConfig::from_env();
+    let router = app_with_directory(
         registry,
-        IceConfig::from_env(),
+        ice,
         db,
         webauthn,
         mailer_from_env()?,
         admin_emails,
         directory,
-    )
-    .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    );
+    #[cfg(feature = "https")]
+    let (router, https_server) = match &https {
+        Some(settings) => {
+            let router = settings.with_web(router)?;
+            let (listener, fingerprint) = settings.bind().await?;
+            tracing::info!(
+                "https listening on {}, key fingerprint sha256:{fingerprint}",
+                axum::serve::Listener::local_addr(&listener)?
+            );
+            let server = rcdesk_server::https::serve(listener, router.clone());
+            (router, Some(server))
+        }
+        None => (router, None),
+    };
+    let service = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
+    #[cfg(feature = "https")]
+    let https_stopped = async {
+        match https_server {
+            Some(server) => {
+                let _ = server.await;
+            }
+            None => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(feature = "https"))]
+    let https_stopped = std::future::pending::<()>();
 
     // Без with_graceful_shutdown: он ждал бы закрытия долгоживущих WebSocket.
     // Клиенты и хосты переподключаются сами, поэтому по сигналу просто выходим.
     tokio::select! {
         result = axum::serve(listener, service) => result?,
+        () = https_stopped => anyhow::bail!("HTTPS-сервер остановился неожиданно"),
         () = shutdown_signal() => {
             tracing::info!("shutdown signal received");
             match shutdown_db.checkpoint() {
@@ -248,6 +298,11 @@ mod tests {
             "RCDESK_AD_BIND_DN",
             "RCDESK_AD_BIND_PASSWORD",
             "RCDESK_AD_CA_FILE",
+            "RCDESK_HTTPS_PORT",
+            "RCDESK_TLS_CERT",
+            "RCDESK_TLS_KEY",
+            "RCDESK_PUBLIC_NAMES",
+            "RCDESK_WEB_DIR",
             "RUST_LOG",
         ] {
             assert!(HELP.contains(var), "в справке нет {var}");

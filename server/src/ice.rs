@@ -65,6 +65,22 @@ impl IceConfig {
         )
     }
 
+    /// Как [`Self::from_env`], но для локального режима (`RCDESK_HTTPS_PORT`,
+    /// AD-2a): если TURN не настроен, публичный STUN по умолчанию отбрасывается
+    /// -- в локальной сети обращений наружу быть не должно. Явно заданный
+    /// `RCDESK_STUN_URLS` остаётся.
+    pub fn from_env_local() -> Self {
+        let stun_explicit = std::env::var("RCDESK_STUN_URLS").is_ok_and(|v| !v.trim().is_empty());
+        Self::from_env().without_default_stun(stun_explicit)
+    }
+
+    fn without_default_stun(mut self, stun_explicit: bool) -> Self {
+        if self.turn_urls.is_empty() && !stun_explicit {
+            self.stun_urls.clear();
+        }
+        self
+    }
+
     /// Only the STUN entries (no TURN, no credentials). The host takes its
     /// TURN credentials per session from `PeerJoined` (2.6b); `Registered`
     /// carries STUN only, so credentials are not handed to an unauthenticated
@@ -131,6 +147,21 @@ fn parse_csv_env(key: &str, default: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_mode_drops_the_default_stun_unless_turn_or_explicit_stun() {
+        let default =
+            || IceConfig::new(vec![DEFAULT_STUN_URLS.into()], Vec::new(), String::new(), 0);
+        assert!(default().without_default_stun(false).stun_urls.is_empty());
+        assert_eq!(default().without_default_stun(true).stun_urls.len(), 1);
+        let with_turn = IceConfig::new(
+            vec![DEFAULT_STUN_URLS.into()],
+            vec!["turn:t:3478".into()],
+            "s".into(),
+            60,
+        );
+        assert_eq!(with_turn.without_default_stun(false).stun_urls.len(), 1);
+    }
 
     /// RFC 2202 test case 1: key = 0x0b repeated 20 times, data = "Hi
     /// There" -> HMAC-SHA1 =
