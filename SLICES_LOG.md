@@ -69,6 +69,17 @@
   вложенная группа), неверный пароль (rc=49), отключён, не в группе, `*` экранируется. Обязательно: пустой пароль —
   отказ до bind (иначе анонимный bind «успешен»); `ДОМЕН\логин` и `логин@домен` нормализовать; ключ пользователя —
   `objectGUID` (переживает переименование). Сертификат DC проверяется по имени из URL — нужен DNS-SAN (от AD CS он есть).
+- **AD-1a ✅ (`9d06b79`):** `AdLogin` → долгоживущий токен; `server/src/ad.rs` (трейт `Directory`, `LdapDirectory`, фейк), фича
+  `ad` в `default`, `RCDESK_AD_*` (только `ldaps://`, неполный конфиг — отказ старта), схема v10 `ad_users`,
+  `Db::ad_login_owner` (одна транзакция), `Authenticated.ad_login`. Отказы: `wrong login or password, or no access` /
+  `domain controller unavailable` (токен лимита возвращается). Гейты: proto `119`, server lib `203 passed; 1 ignored`,
+  bin `6`, signaling `111`, host `674 passed; 0 failed; 4 ignored`, web `Tests  641 passed (641)`, clippy без фич чисто;
+  живой тест против `infra/ad-test` — 8 случаев ok. В lock: `ldap3`, `lber`, `rustls-native-certs` (+ платформенные
+  `schannel`/`security-framework`/`openssl-probe`), `tokio-stream`, `tokio-util`; вторые версии `x509-parser`/`asn1-rs`.
+  Инструкция не затронута (веб ещё не показывает вход).
+- **В AD-1b взять:** `prune_empty_owners` удалит AD-владельца без устройств с токенами старше 30 дней — исключить
+  `ad_users`; путь без `RCDESK_AD_CA_FILE` (системные корни) тестом не покрыт; `SearchEntry::construct` паникует на битом
+  BER (ответ доверенного DC — риск принят).
 
 **2026-12-01 (поздний вечер): TURN-443 — решение владельца «оставить как есть» (не долг).**
 - Разведка: у VPS один IPv4, 443 (v4 и v6) занят nginx FastPanel; nginx 1.30.8 с `stream`/`ssl_preread`; на SNI
