@@ -18,3 +18,7 @@ web/coverage/
 *.log
 # Local scratch
 /scratch/
+
+# Локальный сервер (AD-2b): сертификаты и ключи админа не коммитить
+infra/local/tls/*
+!infra/local/tls/.gitkeep

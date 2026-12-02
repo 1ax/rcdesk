@@ -13,14 +13,14 @@ name = "rcdesk-server"
 path = "src/main.rs"
 
 [features]
-default = ["passkeys", "smtp", "ad"]
+default = ["passkeys", "smtp", "ad", "https"]
 # Без фич крейт собирается без OpenSSL (LAN-хаб в хосте на Windows).
 passkeys = ["dep:webauthn-rs"]
 smtp = ["dep:lettre"]
 # Вход техподдержки доменной учёткой через LDAPS (слайс AD, D94).
 ad = ["dep:ldap3", "dep:rustls"]
 # HTTPS-слушатель, самоподписанный сертификат и раздача веб-клиента (LAN-хаб
-# хоста и режим `RCDESK_HTTPS_PORT` бинарника, AD-2a). Не в default.
+# хоста и режим `RCDESK_HTTPS_PORT` бинарника, AD-2a). С AD-2b в default (образ).
 https = ["dep:tokio-rustls", "dep:rcgen", "dep:rustls"]
 
 [dependencies]

@@ -1,0 +1,43 @@
+# Локальный сервер rcdesk с Active Directory (слайс AD-2b, D94).
+# Один контейнер из того же образа, что и прод: HTTPS и веб-клиент отдаёт сам
+# rcdesk-server. Без coturn и без почты. Запуск: `docker compose up -d` рядом с
+# .env (см. .env.example и README.md).
+
+name: rcdesk-local
+
+services:
+  server:
+    image: ghcr.io/1ax/rcdesk-server:${IMAGE_TAG:-latest}
+    ports:
+      # Процесс в контейнере работает под nobody и не может слушать порт < 1024,
+      # поэтому внутри 8443, а наружу -- обычный 443.
+      - "443:8443"
+    env_file: .env
+    environment:
+      # HTTP-порт RCDESK_PORT (8080) наружу не публикуется: он нужен только
+      # healthcheck-у внутри контейнера.
+      RCDESK_HTTPS_PORT: "8443"
+      RCDESK_WEB_DIR: /srv/web
+    volumes:
+      - local-data:/data
+      # Сертификат сервера (AD CS) и корневой сертификат домена, только чтение.
+      - ./tls:/tls:ro
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M
+    # Контейнер пишет только в /data (том) и /tmp (tmpfs).
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+volumes:
+  local-data:
