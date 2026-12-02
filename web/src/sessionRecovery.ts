@@ -88,9 +88,13 @@ export function connectionStateOutcome(
  * - `{ kind: "disconnecting" }`: a `DISCONNECT_GRACE_MS` window is running.
  * - `{ kind: "reconnecting", attempt }`: an automatic recovery attempt is in
  *   flight or about to be (1-based `attempt`, out of `MAX_RECOVERY_ATTEMPTS`).
+ * - `{ kind: "awaiting-consent" }`: AD-4b, the server said the PC's user is
+ *   being asked to allow the connection (`Joined.awaiting_consent`); lasts
+ *   until the `offer` (or a `bye` with a consent reason) arrives.
  * - `{ kind: "streaming" }`: video is flowing, nothing to show. */
 export type ConnectionBannerPhase =
   | { kind: "connecting" }
+  | { kind: "awaiting-consent" }
   | { kind: "disconnecting" }
   | { kind: "reconnecting"; attempt: number }
   | { kind: "streaming" };
@@ -136,6 +140,12 @@ export function byeReasonOutcome(reason: string | null | undefined): ByeReasonOu
       text: "Видео на хосте остановилось (сбой захвата экрана или кодера), подробности в логе хоста",
     };
   }
+  if (reason === "consent_declined") {
+    return { kind: "final", text: "Пользователь компьютера отклонил подключение" };
+  }
+  if (reason === "consent_timeout") {
+    return { kind: "final", text: "Пользователь компьютера не ответил на запрос подключения" };
+  }
   return { kind: "by-grace" };
 }
 
@@ -144,6 +154,8 @@ export function connectionBannerLabel(phase: ConnectionBannerPhase): string | nu
   switch (phase.kind) {
     case "connecting":
       return "Подключение к хосту…";
+    case "awaiting-consent":
+      return "Ждём разрешения пользователя компьютера (до 30 секунд)…";
     case "disconnecting":
       return "Связь прерывается…";
     case "reconnecting":

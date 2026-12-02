@@ -96,6 +96,12 @@ describe("connectionBannerLabel", () => {
     expect(connectionBannerLabel({ kind: "connecting" })).toBe("Подключение к хосту…");
   });
 
+  it("shows the consent-wait label while the PC user is being asked", () => {
+    expect(connectionBannerLabel({ kind: "awaiting-consent" })).toBe(
+      "Ждём разрешения пользователя компьютера (до 30 секунд)…",
+    );
+  });
+
   it("shows the disconnecting label during the grace window", () => {
     expect(connectionBannerLabel({ kind: "disconnecting" })).toBe("Связь прерывается…");
   });
@@ -115,6 +121,20 @@ describe("connectionBannerLabel", () => {
 });
 
 describe("byeReasonOutcome", () => {
+  it("ends the session finally for consent_declined", () => {
+    expect(byeReasonOutcome("consent_declined")).toEqual({
+      kind: "final",
+      text: "Пользователь компьютера отклонил подключение",
+    });
+  });
+
+  it("ends the session finally for consent_timeout", () => {
+    expect(byeReasonOutcome("consent_timeout")).toEqual({
+      kind: "final",
+      text: "Пользователь компьютера не ответил на запрос подключения",
+    });
+  });
+
   it("ends the session finally with the display text for display_unavailable", () => {
     expect(byeReasonOutcome("display_unavailable")).toEqual({
       kind: "final",

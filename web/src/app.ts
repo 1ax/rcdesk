@@ -662,6 +662,9 @@ export function mount(root: Element | null): void {
   // `updateConnectionBanner`). Reset every time a fresh session starts
   // (`joined`), since `video.srcObject` is reassigned to a new stream then.
   let firstFrameShown = false;
+  // AD-4b: `Joined.awaiting_consent` -- the PC's user is being asked; cleared on
+  // `offer` and on teardown.
+  let awaitingConsent = false;
   // The pending `DISCONNECT_GRACE_MS` timer armed on a `disconnected`
   // connection state (see `onConnectionStateChange` below); cleared on
   // `connected` (recovered on its own), when it fires (the session is
@@ -1157,6 +1160,8 @@ export function mount(root: Element | null): void {
       phase = { kind: "reconnecting", attempt: recoveryAttempt };
     } else if (disconnectGraceTimer !== undefined) {
       phase = { kind: "disconnecting" };
+    } else if (awaitingConsent && !firstFrameShown) {
+      phase = { kind: "awaiting-consent" };
     } else if (!firstFrameShown) {
       phase = { kind: "connecting" };
     } else {
@@ -1250,6 +1255,7 @@ export function mount(root: Element | null): void {
    * disconnect-grace/recovery state machine so nothing left over from this
    * session can fire later. */
   function teardown(reason: string): void {
+    awaitingConsent = false;
     clearDisconnectGraceTimer();
     clearRecoveryTimer();
     clearRecoveryResponseTimer();
@@ -1526,6 +1532,9 @@ export function mount(root: Element | null): void {
     const storage = ownerStorage();
     qualitySelect.value = storage ? loadQualityPreset(storage, deviceId) : "auto";
     firstFrameShown = false;
+    // AD-4b: a recovery run never asks again (the host skips consent for the
+    // same technician), so only a fresh join shows the wait text.
+    awaitingConsent = !recovering && msg.awaiting_consent === true;
     clearDisconnectGraceTimer();
     clearRecoveryTimer();
     clearRecoveryResponseTimer();
@@ -1633,6 +1642,10 @@ export function mount(root: Element | null): void {
     // Captured so outgoing `bye`/`answer` carry the id this offer belongs to
     // even if `sessionId` changes across the awaits below.
     const offerSessionId = msg.session_id;
+    if (awaitingConsent) {
+      awaitingConsent = false;
+      updateConnectionBanner();
+    }
     // Slice E2: a host remembered as password-protected must not get a
     // session without a completed OPAQUE login. Checked synchronously,
     // before the auth dialog is closed and before any await.
