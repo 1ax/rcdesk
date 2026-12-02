@@ -55,6 +55,8 @@ export interface AccountPanelDeps {
 export interface AccountPanel {
   /** `authenticated.lan_hub`: stores the flag and hides the account UI of a LAN hub. */
   setLanHub: (lanHub: boolean) => void;
+  /** `authenticated.ad_login`: hides the account UI like a LAN hub, but keeps the download block. */
+  setAdMode: (on: boolean) => void;
   /** Rest of the `authenticated` handler after the LAN-hub flag: finishes a passkey login,
    * requests passkeys/account (and browsers while the cabinet is open). */
   onAuthenticated: () => void;
@@ -138,6 +140,8 @@ export function createAccountPanel(deps: AccountPanelDeps): AccountPanel {
   // D47: the server is a LAN hub (`authenticated.lan_hub`) -- no accounts,
   // passkeys, mail or agent download; their UI is hidden (`applyLanHub`).
   let lanHub = false;
+  // AD mode (D94): account UI hidden as in a LAN hub, the download block stays.
+  let adMode = false;
   // The email auth card: "login" form or the "code" flow (registration /
   // password reset / password change, told apart by `authLabel`; "change" is
   // the email change of a signed-in account), its step,
@@ -169,7 +173,7 @@ export function createAccountPanel(deps: AccountPanelDeps): AccountPanel {
    * a no-op for a regular server, so their own rendering stays as is. */
   function applyLanHub(): void {
     const ui = lanHubUi(lanHub);
-    if (!ui.showAccountUi) {
+    if (!ui.showAccountUi || adMode) {
       accountEl.hidden = true;
       passkeyLoginBtn.hidden = true;
       emailBlock.hidden = true;
@@ -647,6 +651,10 @@ export function createAccountPanel(deps: AccountPanelDeps): AccountPanel {
       lanHub = value;
       applyLanHub();
     },
+    setAdMode(on) {
+      adMode = on;
+      applyLanHub();
+    },
     onAuthenticated() {
       // Slice 3.7c: a passkey login finished (or an ordinary (re)auth): learn
       // whether this owner has passkeys, which drives the account row.
@@ -654,7 +662,7 @@ export function createAccountPanel(deps: AccountPanelDeps): AccountPanel {
         passkeyFlow = null;
         if (!authCard.hidden) closeAuth();
       }
-      if (lanHubUi(lanHub).requestAccountData) {
+      if (lanHubUi(lanHub).requestAccountData && !adMode) {
         signaling.send({ type: "list_passkeys" });
         signaling.send({ type: "get_account" });
       }

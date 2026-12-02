@@ -1423,11 +1423,19 @@ fn send_authenticated(
             Vec::new()
         }
     };
+    let ad_user = match db.ad_display_name(owner_id) {
+        Ok(name) => name,
+        Err(err) => {
+            tracing::error!(?err, "failed to load ad display name");
+            None
+        }
+    };
     let _ = tx.send(SignalMessage::Authenticated {
         token: Some(token),
         devices,
         lan_hub: flags.lan_hub,
         ad_login: flags.ad_login,
+        ad_user,
     });
 }
 
@@ -1980,6 +1988,7 @@ async fn run_client(
                             devices: Vec::new(),
                             lan_hub: account_deps.lan_hub,
                             ad_login: account_deps.ad.is_some(),
+                            ad_user: None,
                         });
                     }
                     Err(err) => {
@@ -3245,11 +3254,13 @@ mod tests {
             token: Some(token),
             ad_login: true,
             lan_hub: false,
+            ad_user,
             ..
         } = first
         else {
             panic!("expected Authenticated with ad_login, got {first:?}");
         };
+        assert_eq!(ad_user.as_deref(), Some("Иван"));
         let owner = h.session.as_ref().expect("session").owner_id.clone();
         assert_eq!(
             h.db.token_by_hash(&crate::devices::hash_secret(&token))
@@ -3394,6 +3405,52 @@ mod tests {
         );
         let rows = h.db.admin_owner_rows().expect("owners");
         assert_eq!(rows.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn ad_user_is_sent_after_login_and_after_client_auth_with_the_token() {
+        let fake = FakeDirectory::new(ivan("g1", "ivan", Some("Иван Петров")));
+        let directory: SharedDirectory = fake.clone();
+        let mut h = AdHarness::new();
+        h.login(Some(&directory), "ivan", "pw").await;
+        // Повторное соединение с тем же токеном: `ClientAuth` -> `announce_owner`.
+        let flags = Flags {
+            lan_hub: false,
+            ad_login: true,
+        };
+        announce_owner(&h.db, &h.registry, &h.session, flags, &h.tx);
+        let SignalMessage::Authenticated { ad_user, .. } = h.rx.try_recv().expect("reply") else {
+            panic!("expected Authenticated");
+        };
+        assert_eq!(ad_user.as_deref(), Some("Иван Петров"));
+
+        // Без displayName -- логин.
+        *fake.result.lock().expect("fake") = ivan("g2", "petr", None);
+        h.session = None;
+        h.login_limiter = IpLimiter::new(10, Duration::from_secs(3600));
+        let SignalMessage::Authenticated { ad_user, .. } =
+            h.login(Some(&directory), "petr", "pw").await
+        else {
+            panic!("expected Authenticated");
+        };
+        assert_eq!(ad_user.as_deref(), Some("petr"));
+    }
+
+    #[test]
+    fn ad_user_is_none_for_a_plain_owner() {
+        let db = Db::in_memory().expect("db");
+        db.insert_owner("plain", 1).expect("owner");
+        let registry = Registry::new();
+        let (tx, mut rx, _kill) = Tx::channel();
+        let flags = Flags {
+            lan_hub: false,
+            ad_login: false,
+        };
+        send_authenticated(&db, &registry, "plain", "tok".to_string(), flags, &tx);
+        let SignalMessage::Authenticated { ad_user, .. } = rx.try_recv().expect("reply") else {
+            panic!("expected Authenticated");
+        };
+        assert_eq!(ad_user, None);
     }
 
     #[test]

@@ -21,6 +21,22 @@ export function appTemplate(params: { downloadBlock: string }): string {
             <p id="account-status" class="hint account-status" role="status" aria-live="polite"></p>
           </div>
         </header>
+        <section class="home-panel pin-panel ad-login" id="ad-login" hidden>
+          <h2>Вход для техподдержки</h2>
+          <form id="ad-login-form" class="ea-form" novalidate>
+            <input id="ad-login-user" class="text-input" type="text" name="username"
+              autocomplete="username" placeholder="ДОМЕН\\логин или логин" aria-label="Логин" autocapitalize="off" spellcheck="false" />
+            <input id="ad-login-password" class="text-input" type="password" name="password"
+              autocomplete="current-password" placeholder="Пароль" aria-label="Пароль" />
+            <button id="ad-login-submit" type="submit" class="btn">Войти</button>
+          </form>
+          <p id="ad-login-status" class="hint" role="status" aria-live="polite"></p>
+        </section>
+        <div class="ad-bar" id="ad-bar" hidden>
+          <span id="ad-bar-name" class="ad-bar-name"></span>
+          <button id="ad-sign-out-btn" class="btn btn-secondary">Выйти</button>
+        </div>
+        <p class="hint ad-empty" id="ad-empty" hidden>Компьютеров пока нет. Установите rcdesk на рабочие ПК с адресом этого сервера — см. <a href="/help.html#ad">инструкцию</a>.</p>
         <div class="home-grid">
           <section class="home-main">
             <div class="devices" id="devices" hidden>
@@ -43,7 +59,7 @@ export function appTemplate(params: { downloadBlock: string }): string {
             </div>
           </section>
           <aside class="home-side">
-            <div class="home-panel pin-panel">
+            <div class="home-panel pin-panel" id="pin-panel">
               <h2>Подключиться по PIN</h2>
               <input
                 id="pin-input"

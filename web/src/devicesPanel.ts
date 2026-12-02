@@ -57,6 +57,8 @@ export interface DevicesPanel {
   onWakeNetworks: (networks: WakeNetwork[]) => void;
   /** `router_waker_added` answer: shows the one-time token panel if a router form was sending. */
   onRouterWakerAdded: (token: string) => void;
+  /** AD mode (D94): the "+ Добавить" menu (manual devices, router-waker) is hidden. */
+  setAdMode: (on: boolean) => void;
   /** Server `error` while a form is sending: shows it under the form; true when consumed. */
   onAddError: (message: string) => boolean;
 }
@@ -96,6 +98,7 @@ export function createDevicesPanel(deps: DevicesPanelDeps): DevicesPanel {
   let addError = "";
   let routerPanel: { token: string; name: string; script: "mikrotik" | "openwrt" } | null = null;
   let addDraft = { name: "", mac: "", network: "" };
+  let adMode = false;
   let wakeTimer: ReturnType<typeof setInterval> | undefined;
 
   /** Rebuilds `#device-list` from `devices` (see `sortDevices`/`deviceLabel`/
@@ -282,7 +285,7 @@ export function createDevicesPanel(deps: DevicesPanelDeps): DevicesPanel {
   function renderAddPanel(): void {
     wakeAddPanelEl.innerHTML = "";
     const idle = addStage === "idle" && routerPanel === null;
-    wakeAddButtonsEl.hidden = !idle;
+    wakeAddButtonsEl.hidden = !idle || adMode;
     wakeAddPanelEl.hidden = idle;
     if (idle) return;
 
@@ -594,6 +597,10 @@ export function createDevicesPanel(deps: DevicesPanelDeps): DevicesPanel {
       devices = list;
     },
     render: renderDeviceList,
+    setAdMode(on) {
+      adMode = on;
+      renderAddPanel();
+    },
     closeSentManualForm() {
       if (addStage === "sending" && addKind === "manual") {
         addKind = null;

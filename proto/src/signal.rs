@@ -457,6 +457,11 @@ pub enum SignalMessage {
         /// старый сервер поле не шлёт -> `false`.
         #[serde(default)]
         ad_login: bool,
+        /// server -> client (слайс AD, AD-3): отображаемое имя вошедшего
+        /// доменного пользователя (`display_name`, иначе `sam`); `None` --
+        /// владелец не из AD. `#[serde(default)]`: старый сервер -> `None`.
+        #[serde(default)]
+        ad_user: Option<String>,
     },
     /// client -> server: перечитать список устройств.
     ListDevices,
@@ -928,6 +933,7 @@ mod tests {
             }],
             lan_hub: true,
             ad_login: true,
+            ad_user: Some("Иван Петров".to_string()),
         };
 
         let json = serde_json::to_string(&authenticated).expect("serialize");
@@ -947,6 +953,7 @@ mod tests {
                 devices: Vec::new(),
                 lan_hub: false,
                 ad_login: false,
+                ad_user: None,
             }
         );
     }
@@ -958,6 +965,7 @@ mod tests {
             devices: Vec::new(),
             lan_hub: false,
             ad_login: false,
+            ad_user: None,
         };
         let json = serde_json::to_string(&anonymous).expect("serialize");
         assert!(json.contains(r#""token":null"#), "{json}");

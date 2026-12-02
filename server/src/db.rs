@@ -676,6 +676,21 @@ impl Db {
             .optional()?)
     }
 
+    /// Отображаемое имя доменной учётки владельца для клиента (`display_name`,
+    /// иначе `sam`); `None` -- владелец не из AD.
+    pub fn ad_display_name(&self, owner_id: &str) -> anyhow::Result<Option<String>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        Ok(conn
+            .query_row(
+                "SELECT CASE WHEN display_name IS NULL OR display_name = '' THEN sam
+                             ELSE display_name END
+                 FROM ad_users WHERE owner_id = ?1",
+                [owner_id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Доменные учётки, у которых есть хотя бы один токен браузера
     /// (кандидаты фоновой перепроверки).
     pub fn ad_users_with_tokens(&self) -> anyhow::Result<Vec<AdUserRow>> {

@@ -36,6 +36,7 @@ import type { NavigatorWithKeyboard } from "./fullscreen";
 import { ScreenWakeLock } from "./wakeLock";
 import { createDevicesPanel } from "./devicesPanel";
 import { createAccountPanel } from "./accountPanel";
+import { AD_ERROR_LABELS, createAdLogin } from "./adLogin";
 import { createHostAuthDialog } from "./hostAuthDialog";
 import { createFilesPanel } from "./filesPanel";
 import { VideoResume } from "./videoResume";
@@ -176,6 +177,7 @@ function signalUrl(): string {
  * `server/src/ws.rs`); the client is what localizes them (slice 2.6h). An
  * unknown code still reaches the user verbatim rather than being swallowed. */
 const SIGNAL_ERROR_LABELS: Record<string, string> = {
+  ...AD_ERROR_LABELS,
   "unknown pin": "Хост с таким PIN не найден — проверьте код на хосте",
   "host busy": "К этому хосту уже подключён другой клиент",
   "invalid message": "Сервер не понял сообщение клиента",
@@ -730,6 +732,13 @@ export function mount(root: Element | null): void {
     devicesPanel,
   });
 
+  const adLogin = createAdLogin({
+    send: (msg) => signaling.send(msg),
+    root,
+    isConnectionLost: () => connectionLost,
+    fallbackLabel: signalErrorLabel,
+  });
+
   const hostAuthDialog = createHostAuthDialog({
     signaling,
     root,
@@ -756,7 +765,10 @@ export function mount(root: Element | null): void {
   signaling.on("passkey_login_options", (msg) => accountPanel.onPasskeyLoginOptions(msg));
   signaling.on("passkeys", (msg) => accountPanel.onPasskeys(msg));
   signaling.on("browsers", (msg) => accountPanel.onBrowsers(msg));
-  signaling.on("signed_out", () => accountPanel.resetOwner());
+  signaling.on("signed_out", () => {
+    adLogin.onSignedOut();
+    accountPanel.resetOwner();
+  });
 
   function stopDeviceListLoop(): void {
     if (deviceListTimer !== undefined) {
@@ -1411,7 +1423,13 @@ export function mount(root: Element | null): void {
       else clearOwnerToken(storage);
     }
     devicesPanel.setDevices(msg.devices);
+    // AD mode (D94) hides the account UI, the PIN panel and manual devices
+    // (`accountPanel.setAdMode`, `adLogin`, `devicesPanel.setAdMode`); the
+    // download block stays.
     accountPanel.setLanHub(msg.lan_hub === true);
+    accountPanel.setAdMode(msg.ad_login === true);
+    adLogin.onAuthenticated(msg);
+    devicesPanel.setAdMode(msg.ad_login === true);
     devicesPanel.render();
     accountPanel.onAuthenticated();
     // Confirms a reconnect (slice 3.5a) succeeded, if that's what this is --
@@ -1439,6 +1457,7 @@ export function mount(root: Element | null): void {
 
   signaling.on("devices", (msg) => {
     devicesPanel.setDevices(msg.devices);
+    adLogin.onDevices(msg.devices.length);
     applyDevices(wakeState, msg.devices);
     devicesPanel.render();
     // D84: the answer to `add_manual_device` -- close the form.
@@ -1762,6 +1781,8 @@ export function mount(root: Element | null): void {
   });
 
   signaling.on("error", (msg) => {
+    // AD-3: an answer to `ad_login` -- shown under the login form only.
+    if (adLogin.onError(msg.message)) return;
     // D84/D85: an answer to `add_manual_device` / `add_router_waker` -- shown
     // under the form only.
     if (devicesPanel.onAddError(msg.message)) return;
@@ -1793,6 +1814,7 @@ export function mount(root: Element | null): void {
       // same as a sign-out: forget it and start over as a new owner.
       const savedStorage = ownerStorage();
       if (isRevokedTokenError(msg.message, savedStorage ? loadOwnerToken(savedStorage) : null)) {
+        adLogin.onSignedOut();
         accountPanel.resetOwner();
         return;
       }
@@ -1824,6 +1846,7 @@ export function mount(root: Element | null): void {
   signaling.addEventListener("close", () => {
     connectionLost = true;
     accountPanel.onConnectionClosed();
+    adLogin.onConnectionClosed();
     pinStatus.textContent = "Нет связи с сервером — переподключаюсь…";
     connectBtn.disabled = true;
     stopDeviceListLoop();

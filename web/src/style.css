@@ -136,6 +136,38 @@ body {
   min-width: 0;
 }
 
+/* AD-3: the signed-in support user's bar above the shared list. */
+.ad-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ad-bar[hidden] {
+  display: none;
+}
+
+.ad-empty[hidden] {
+  display: none;
+}
+
+.ad-bar .btn {
+  width: auto;
+  margin-top: 0;
+  padding: 6px 12px;
+  font-size: 14px;
+}
+
+.ad-login .text-input {
+  text-align: left;
+}
+
+.ad-login .btn {
+  margin-top: 10px;
+}
+
 .home-main .devices,
 .home-panel {
   background: var(--panel);
