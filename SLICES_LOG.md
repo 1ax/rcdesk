@@ -125,7 +125,11 @@
   тексты отказа/молчания; help.html `#ad`, README и `.env.example`. Web `Tests  661 passed (661)`.
   **Не проверено вживую:** окно на Windows и Mac; определение экрана блокировки на Windows в лёгком режиме
   (`OpenInputDesktop` → ACCESS_DENIED считается «не Default») — на COMPAX после выпуска. Скриншота окна в help нет.
-- **Осталось:** AD-5 GPO-сценарий; живая проверка окна; проверка на настоящем AD —
+- **AD-5 ✅ (`2b9e117`):** установщик `/FULL` — полный режим (служба) в тихой установке (под SYSTEM лёгкий режим лёг бы в
+  HKCU SYSTEM; без `/FULL` поведение прежнее); `infra/local/gpo-install.cmd` (сценарий автозагрузки компьютера: нет службы
+  `rcdesk` → `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /FULL /SERVER=`, логи `%ProgramData%\rcdesk-gpo*.log`); README и
+  help.html. Сборка установщика `build-host` 46958441668 на `wip/ad` зелёная. На стенде от SYSTEM не запускался.
+- **Осталось:** живая проверка окна (Mac; COMPAX после выпуска), `gpo-install.cmd` от SYSTEM на COMPAX; проверка на настоящем AD —
   у заказчика (AD CS-сертификат, LDAPS 636, TOFU хоста при сертификате AD CS). Ветка `wip/ad` → `main` — по слову владельца.
 
 **2026-12-01 (поздний вечер): TURN-443 — решение владельца «оставить как есть» (не долг).**
