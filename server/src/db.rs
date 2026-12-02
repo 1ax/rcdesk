@@ -21,7 +21,7 @@ use rusqlite::{Connection, OptionalExtension};
 /// Schema version this binary expects (`PRAGMA user_version`). Bump this
 /// and extend `migrate` when the schema changes; `migrate` itself must stay
 /// idempotent (safe to run against an already-migrated database).
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 
 /// Сколько секунд владелец без устройств и passkey может не появляться,
 /// прежде чем `prune_empty_owners` его удалит (долг D53).
@@ -538,6 +538,67 @@ impl Db {
             (owner_id, now),
         )?;
         Ok(())
+    }
+
+    /// Вход доменной учётки (слайс AD, D94): находит владельца по `guid`
+    /// (`objectGUID`) и обновляет `sam`/`display_name`/`last_login_at`, а
+    /// если учётки нет -- заводит владельца `new_owner_id` и строку `ad_users`.
+    /// Одна транзакция под мьютексом. Возвращает `(owner_id, создан ли)`.
+    pub fn ad_login_owner(
+        &self,
+        guid: &str,
+        sam: &str,
+        display_name: Option<&str>,
+        new_owner_id: &str,
+        now: i64,
+    ) -> anyhow::Result<(String, bool)> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let tx = conn.unchecked_transaction()?;
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT owner_id FROM ad_users WHERE guid = ?1",
+                [guid],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let result = if let Some(owner_id) = existing {
+            tx.execute(
+                "UPDATE ad_users SET sam = ?2, display_name = ?3, last_login_at = ?4
+                 WHERE guid = ?1",
+                (guid, sam, display_name, now),
+            )?;
+            (owner_id, false)
+        } else {
+            tx.execute(
+                "INSERT INTO owners (owner_id, created_at) VALUES (?1, ?2)",
+                (new_owner_id, now),
+            )?;
+            tx.execute(
+                "INSERT INTO ad_users
+                     (guid, owner_id, sam, display_name, created_at, last_login_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+                (guid, new_owner_id, sam, display_name, now),
+            )?;
+            (new_owner_id.to_string(), true)
+        };
+        tx.commit()?;
+        Ok(result)
+    }
+
+    /// `(sam, display_name, last_login_at)` доменной учётки по `guid`.
+    #[cfg(test)]
+    pub(crate) fn ad_user(
+        &self,
+        guid: &str,
+    ) -> anyhow::Result<Option<(String, Option<String>, i64)>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        Ok(conn
+            .query_row(
+                "SELECT sam, display_name, last_login_at FROM ad_users WHERE guid = ?1",
+                [guid],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?)
     }
 
     /// Добавляет владельцу токен браузера; `created_at = last_used_at = now`.
@@ -1327,8 +1388,8 @@ fn configure(conn: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Полная схема v9.
-const SCHEMA_V9: &str = "CREATE TABLE IF NOT EXISTS devices (
+/// Полная схема v10.
+const SCHEMA_V10: &str = "CREATE TABLE IF NOT EXISTS devices (
             device_id    TEXT PRIMARY KEY,
             secret_hash  TEXT NOT NULL,
             name         TEXT NOT NULL,
@@ -1412,9 +1473,19 @@ const SCHEMA_V9: &str = "CREATE TABLE IF NOT EXISTS devices (
             token_hash TEXT UNIQUE,
             created_at INTEGER NOT NULL
          );
-         CREATE INDEX IF NOT EXISTS wake_devices_owner_id ON wake_devices(owner_id);";
+         CREATE INDEX IF NOT EXISTS wake_devices_owner_id ON wake_devices(owner_id);
+         CREATE TABLE IF NOT EXISTS ad_users (
+            guid          TEXT PRIMARY KEY,
+            owner_id      TEXT NOT NULL REFERENCES owners(owner_id) ON DELETE CASCADE,
+            sam           TEXT NOT NULL,
+            display_name  TEXT,
+            created_at    INTEGER NOT NULL,
+            last_login_at INTEGER NOT NULL,
+            last_check_at INTEGER
+         );
+         CREATE INDEX IF NOT EXISTS ad_users_owner_id ON ad_users(owner_id);";
 
-/// Приводит базу к `SCHEMA_VERSION`: версия 0 — сразу полная схема v9,
+/// Приводит базу к `SCHEMA_VERSION`: версия 0 — сразу полная схема v10,
 /// версия 1 — цепочка v1 -> v2 (токен из `owners` переезжает в
 /// `owner_tokens`) -> v3 -> v4, версия 2 — v2 -> v3 (passkey) -> v4,
 /// версия 3 — v3 -> v4 (учётные записи «почта + пароль»), версия 4 —
@@ -1422,7 +1493,8 @@ const SCHEMA_V9: &str = "CREATE TABLE IF NOT EXISTS devices (
 /// устройств для Wake-on-LAN), версия 6 — v6 -> v7 (ручные устройства и
 /// роутеры-будильники, `wake_devices`), версия 7 — v7 -> v8 (D92,
 /// `devices.host_os`), версия 8 — v8 -> v9 (VM-5,
-/// `ownership.view_only`). Идемпотентна: на актуальной базе — no-op.
+/// `ownership.view_only`), версия 9 — v9 -> v10 (слайс AD, D94, `ad_users`).
+/// Идемпотентна: на актуальной базе — no-op.
 fn migrate(conn: &Connection) -> anyhow::Result<()> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version > SCHEMA_VERSION {
@@ -1435,7 +1507,7 @@ fn migrate(conn: &Connection) -> anyhow::Result<()> {
     }
 
     if version == 0 {
-        conn.execute_batch(SCHEMA_V9)?;
+        conn.execute_batch(SCHEMA_V10)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         return Ok(());
     }
@@ -1461,7 +1533,32 @@ fn migrate(conn: &Connection) -> anyhow::Result<()> {
     if version <= 7 {
         migrate_v7_to_v8(conn)?;
     }
-    migrate_v8_to_v9(conn)
+    if version <= 8 {
+        migrate_v8_to_v9(conn)?;
+    }
+    migrate_v9_to_v10(conn)
+}
+
+/// v9 -> v10 (слайс AD, D94): `ad_users` -- доменные учётки техподдержки,
+/// ключ `objectGUID` (переименование учётки в AD владельца не меняет).
+/// Одна транзакция.
+fn migrate_v9_to_v10(conn: &Connection) -> anyhow::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS ad_users (
+            guid          TEXT PRIMARY KEY,
+            owner_id      TEXT NOT NULL REFERENCES owners(owner_id) ON DELETE CASCADE,
+            sam           TEXT NOT NULL,
+            display_name  TEXT,
+            created_at    INTEGER NOT NULL,
+            last_login_at INTEGER NOT NULL,
+            last_check_at INTEGER
+         );
+         CREATE INDEX IF NOT EXISTS ad_users_owner_id ON ad_users(owner_id);",
+    )?;
+    tx.pragma_update(None, "user_version", 10)?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// v8 -> v9 (VM-5): `ownership.view_only` -- личная настройка «подключаться
@@ -1859,13 +1956,13 @@ mod tests {
     }
 
     #[test]
-    fn fresh_db_has_user_version_nine() {
+    fn fresh_db_has_user_version_ten() {
         let db = Db::in_memory().expect("open in-memory db");
         let conn = db.conn.lock().expect("db mutex poisoned");
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("read user_version");
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
     }
 
     #[test]
@@ -2026,7 +2123,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("version");
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         let fk: i64 = conn
             .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
             .expect("fk");
@@ -2109,7 +2206,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("version");
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
 
         let db = Db {
             conn: Arc::new(Mutex::new(conn)),
@@ -2169,7 +2266,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("version");
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
 
         let db = Db {
             conn: Arc::new(Mutex::new(conn)),
@@ -2231,7 +2328,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("version");
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
 
         let db = Db {
             conn: Arc::new(Mutex::new(conn)),
@@ -2277,7 +2374,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("version");
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
 
         let db = Db {
             conn: Arc::new(Mutex::new(conn)),
@@ -2323,7 +2420,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("version");
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
 
         let db = Db {
             conn: Arc::new(Mutex::new(conn)),
@@ -2735,12 +2832,12 @@ mod tests {
         )
         .expect("build v7 database");
 
-        migrate(&conn).expect("migrate v7 -> v9");
+        migrate(&conn).expect("migrate v7 -> v10");
         migrate(&conn).expect("re-run migration is a no-op");
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("version");
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
 
         let db = Db {
             conn: Arc::new(Mutex::new(conn)),
@@ -2764,12 +2861,12 @@ mod tests {
         )
         .expect("build v8 database");
 
-        migrate(&conn).expect("migrate v8 -> v9");
+        migrate(&conn).expect("migrate v8 -> v10");
         migrate(&conn).expect("re-run migration is a no-op");
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("version");
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
 
         let db = Db {
             conn: Arc::new(Mutex::new(conn)),
@@ -2777,6 +2874,58 @@ mod tests {
         assert!(!db.view_only("o1", "dev1").expect("get"));
         assert!(db.set_view_only("o1", "dev1", true).expect("set"));
         assert!(db.view_only("o1", "dev1").expect("get"));
+    }
+
+    #[test]
+    fn migration_v9_to_v10_adds_ad_users_and_cascades_with_the_owner() {
+        let conn = Connection::open_in_memory().expect("open");
+        conn.pragma_update(None, "foreign_keys", true).expect("fk");
+        conn.execute_batch(
+            "CREATE TABLE owners (
+                owner_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL,
+                webauthn_user_id TEXT, admin_note TEXT);
+             INSERT INTO owners (owner_id, created_at) VALUES ('o1', 5);
+             PRAGMA user_version = 9;",
+        )
+        .expect("build v9 database");
+
+        migrate(&conn).expect("migrate v9 -> v10");
+        migrate(&conn).expect("re-run migration is a no-op");
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("version");
+        assert_eq!(version, 10);
+
+        conn.execute(
+            "INSERT INTO ad_users (guid, owner_id, sam, display_name, created_at, last_login_at)
+             VALUES ('g1', 'o1', 'ivan', NULL, 5, 5)",
+            [],
+        )
+        .expect("insert ad user");
+        conn.execute("DELETE FROM owners WHERE owner_id = 'o1'", [])
+            .expect("delete owner");
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM ad_users", [], |row| row.get(0))
+            .expect("count");
+        assert_eq!(left, 0, "ad_users уходит каскадом вместе с владельцем");
+    }
+
+    #[test]
+    fn ad_login_owner_creates_then_reuses_and_updates_fields() {
+        let db = Db::in_memory().expect("open in-memory db");
+        let (owner, created) = db
+            .ad_login_owner("g1", "ivan", Some("Иван"), "own1", 10)
+            .expect("first");
+        assert_eq!((owner.as_str(), created), ("own1", true));
+        let (owner, created) = db
+            .ad_login_owner("g1", "ivan.p", None, "own2", 20)
+            .expect("second");
+        assert_eq!((owner.as_str(), created), ("own1", false));
+        assert_eq!(
+            db.ad_user("g1").expect("row"),
+            Some(("ivan.p".to_string(), None, 20))
+        );
+        assert_eq!(db.ad_user("g2").expect("row"), None);
     }
 
     #[test]

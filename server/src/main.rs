@@ -1,5 +1,6 @@
+use rcdesk_server::ad::directory_from_env;
 use rcdesk_server::admin::admin_emails_from_env;
-use rcdesk_server::app::{app_with_admins, spawn_pin_rotation, Liveness};
+use rcdesk_server::app::{app_with_directory, spawn_pin_rotation, Liveness};
 use rcdesk_server::db::Db;
 use rcdesk_server::ice::IceConfig;
 use rcdesk_server::mail::mailer_from_env;
@@ -52,6 +53,12 @@ rcdesk-server: сигнальный сервер rcdesk (удалённый ра
   RCDESK_SMTP_PORT         порт SMTP (по умолчанию 465)
   RCDESK_SMTP_USER         пользователь SMTP (по умолчанию resend)
   RCDESK_SMTP_PASSWORD     пароль SMTP; обязателен при RCDESK_MAIL=smtp
+  RCDESK_AD_URL            адрес LDAPS контроллера домена (ldaps://dc1.corp.local:636); включает вход доменной учёткой
+  RCDESK_AD_BASE_DN        база поиска пользователей; обязателен при RCDESK_AD_URL
+  RCDESK_AD_GROUP_DN       DN группы техподдержки; обязателен при RCDESK_AD_URL
+  RCDESK_AD_BIND_DN        служебная учётка только для чтения (DN или UPN); обязателен при RCDESK_AD_URL
+  RCDESK_AD_BIND_PASSWORD  пароль служебной учётки; обязателен при RCDESK_AD_URL
+  RCDESK_AD_CA_FILE        PEM с корневым сертификатом AD (без него — системное хранилище)
   RUST_LOG                 уровень логов tracing (по умолчанию info)
 ";
 
@@ -115,15 +122,18 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("rcdesk-server listening on {addr}");
 
     let shutdown_db = db.clone();
+    let directory = directory_from_env()?;
+    tracing::info!("active directory login: {}", directory.is_some());
     let admin_emails = admin_emails_from_env();
     tracing::info!("admins configured: {}", admin_emails.len());
-    let service = app_with_admins(
+    let service = app_with_directory(
         registry,
         IceConfig::from_env(),
         db,
         webauthn,
         mailer_from_env()?,
         admin_emails,
+        directory,
     )
     .into_make_service_with_connect_info::<std::net::SocketAddr>();
 
@@ -227,6 +237,12 @@ mod tests {
             "RCDESK_SMTP_PORT",
             "RCDESK_SMTP_USER",
             "RCDESK_SMTP_PASSWORD",
+            "RCDESK_AD_URL",
+            "RCDESK_AD_BASE_DN",
+            "RCDESK_AD_GROUP_DN",
+            "RCDESK_AD_BIND_DN",
+            "RCDESK_AD_BIND_PASSWORD",
+            "RCDESK_AD_CA_FILE",
             "RUST_LOG",
         ] {
             assert!(HELP.contains(var), "в справке нет {var}");

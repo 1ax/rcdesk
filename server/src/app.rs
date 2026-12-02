@@ -9,6 +9,7 @@ use axum::Router;
 use proto::signal::SignalMessage;
 
 use crate::accounts::EmailCodes;
+use crate::ad::SharedDirectory;
 use crate::db::Db;
 use crate::ice::IceConfig;
 use crate::ip_limit::{GlobalLimiter, IpLimiter};
@@ -118,6 +119,9 @@ pub struct AppState {
     /// S-4/M-3: верить `X-Real-IP` (за nginx на проде). В LAN-хабе прокси
     /// нет -- `false`, IP берётся только из сокета.
     pub trust_proxy_headers: bool,
+    /// Каталог AD (слайс AD, D94); `None` -- вход доменной учёткой выключен.
+    /// Клиент узнаёт о режиме из `Authenticated.ad_login`.
+    pub directory: Option<SharedDirectory>,
 }
 
 pub fn app(
@@ -150,6 +154,33 @@ pub fn app_with_admins(
         GlobalLimiter::new(PIN_GLOBAL_BURST, PIN_GLOBAL_REFILL),
         false,
         admin_emails,
+        None,
+    )
+}
+
+/// Как [`app_with_admins`], плюс каталог AD (слайс AD, D94): `directory` --
+/// `Some`, если задан `RCDESK_AD_URL`; тогда `Authenticated.ad_login == true`
+/// и принимается `AdLogin`.
+pub fn app_with_directory(
+    registry: Registry,
+    ice: IceConfig,
+    db: Db,
+    webauthn: SharedWebauthn,
+    mailer: SharedMailer,
+    admin_emails: Vec<String>,
+    directory: Option<SharedDirectory>,
+) -> Router {
+    build_app(
+        registry,
+        ice,
+        db,
+        webauthn,
+        mailer,
+        Liveness::default(),
+        GlobalLimiter::new(PIN_GLOBAL_BURST, PIN_GLOBAL_REFILL),
+        false,
+        admin_emails,
+        directory,
     )
 }
 
@@ -194,6 +225,7 @@ pub fn app_full(
         pin_global,
         false,
         admin_emails,
+        None,
     )
 }
 
@@ -216,6 +248,7 @@ pub fn app_with_limits(
         pin_global,
         false,
         Vec::new(),
+        None,
     )
 }
 
@@ -238,6 +271,7 @@ pub fn lan_hub_app(
         GlobalLimiter::new(PIN_GLOBAL_BURST, PIN_GLOBAL_REFILL),
         true,
         Vec::new(),
+        None,
     )
 }
 
@@ -252,6 +286,7 @@ fn build_app(
     pin_global: GlobalLimiter,
     lan_hub: bool,
     admin_emails: Vec<String>,
+    directory: Option<SharedDirectory>,
 ) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
@@ -275,6 +310,7 @@ fn build_app(
             lan_hub,
             admin_emails: Arc::new(admin_emails),
             trust_proxy_headers: !lan_hub,
+            directory,
         })
 }
 

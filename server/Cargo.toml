@@ -13,10 +13,12 @@ name = "rcdesk-server"
 path = "src/main.rs"
 
 [features]
-default = ["passkeys", "smtp"]
+default = ["passkeys", "smtp", "ad"]
 # Без фич крейт собирается без OpenSSL (LAN-хаб в хосте на Windows).
 passkeys = ["dep:webauthn-rs"]
 smtp = ["dep:lettre"]
+# Вход техподдержки доменной учёткой через LDAPS (слайс AD, D94).
+ad = ["dep:ldap3", "dep:rustls"]
 
 [dependencies]
 axum = { workspace = true }
@@ -36,6 +38,8 @@ sha2 = "0.10"
 rusqlite = { workspace = true }
 argon2 = { workspace = true }
 lettre = { version = "0.11.23", optional = true, default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls-tls"] }
+ldap3 = { version = "0.12.1", optional = true, default-features = false, features = ["tls-rustls-ring"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 webauthn-rs = { version = "0.5.5", optional = true, features = ["conditional-ui"] }
 
 [dev-dependencies]

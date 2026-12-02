@@ -846,6 +846,11 @@ Docker-образ для Ubuntu-VM в локальном режиме (веб-с
 учёткой AD только для чтения); (5) тестового домена у заказчика нет — свой Samba AD DC в Docker на Mac, приёмка
 на настоящем AD — у заказчика; (6) LDAP-клиент — крейт `ldap3` (одобрен, строка в §14 — при добавлении).
 Список ПК общий для членов группы техподдержки; привязка по PIN и пароль хоста (OPAQUE) в этом режиме не нужны.
+AD-1a (сделано): вход `AdLogin { login, password }` -> обычный долгоживущий токен владельца; AD-режим включается
+переменной `RCDESK_AD_URL` (только `ldaps://`) вместе с `RCDESK_AD_BASE_DN`, `RCDESK_AD_GROUP_DN`, `RCDESK_AD_BIND_DN`,
+`RCDESK_AD_BIND_PASSWORD` и необязательным `RCDESK_AD_CA_FILE`; без любой из четырёх сервер не стартует.
+`Authenticated.ad_login` сообщает клиенту о режиме; владелец AD-учётки ключуется по `objectGUID` в таблице
+`ad_users` (схема v10), проверка идёт через трейт `Directory` (`server/src/ad.rs`, реализация на `ldap3` за фичей `ad`).
 
 **LAN-хаб (D47, решения владельца 2026-10-25).** Для изолированной сети без интернета один
 компьютер (в первую очередь Windows, только полный режим) — хост и сигнальный сервер сразу:
@@ -972,6 +977,7 @@ Docker-образ для Ubuntu-VM в локальном режиме (веб-с
 | vite 8, typescript 7, vitest 5 | web | сборка, типы, тесты; `vite.config.ts` использует `defineConfig` из `vitest/config` |
 | rusqlite 0.42 (bundled) | server | постоянное состояние сигналинга: устройства, владельцы, привязки (слайс 3.1); SQLite статически в бинарнике, файл в томе `/data`; 0.40 → 0.42 2026-11-11 из-за RUSTSEC-2026-0459 (встроенный SQLite < 3.54) |
 | sha2 0.10 | server | SHA-256-хеши секретов устройств (3.1); секрет полноэнтропийный, KDF не нужен |
+| ldap3 0.12.1 (default-features = false, tls-rustls-ring), rustls 0.23 (ring, std, tls12) | server (фича `ad`, D94) | вход техподдержки доменной учёткой: LDAPS-клиент (bind служебной учёткой, поиск, bind пользователем); `rustls` прямой — свой `ClientConfig` с корнями из `RCDESK_AD_CA_FILE` (PEM читается через `rustls::pki_types::pem`, без `rustls-pemfile`) и провайдером ring; версия rustls та же, что уже в графе (lettre). Фича входит в `default`, хаб хоста берёт сервер без фич |
 | webauthn-rs 0.5.5 (conditional-ui) | server | passkey (WebAuthn): регистрация к владельцу и вход без логина через discoverable-аутентификацию (3.7b); Cargo-фича `conditional-ui` открывает `start/identify/finish_discoverable_authentication`. Цена: тянет OpenSSL (`openssl-sys`) — в runtime-образ добавлен `libssl3`, а `rcdesk-server` с фичами по умолчанию исключён из clippy/test на `windows-latest`. С D47-1 — опциональный, за фичей `passkeys` (как и `lettre` за `smtp`): без фич сервер собирается без OpenSSL, так его берёт хост (LAN-хаб) |
 | opaque-ke 4.0 (argon2), argon2 0.5, sha2 0.10 | host | OPAQUE-пароль доступа к хосту (3.2b): шифронабор как у `@serenity-kit/opaque`, argon2id — KSF, SHA-512 — TripleDH |
 | argon2 0.5 (из workspace) | server | хеш пароля учётки (3.8a), argon2id по умолчанию; соль 16 байт из `rand` 0.10 — `OsRng` крейта требует фичу `getrandom` |

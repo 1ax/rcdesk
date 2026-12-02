@@ -452,6 +452,11 @@ pub enum SignalMessage {
         /// поле не шлёт -> `false`.
         #[serde(default)]
         lan_hub: bool,
+        /// server -> client (слайс AD, D94): сервер принимает вход доменной
+        /// учёткой (`AdLogin`), клиент покажет форму входа. `#[serde(default)]`:
+        /// старый сервер поле не шлёт -> `false`.
+        #[serde(default)]
+        ad_login: bool,
     },
     /// client -> server: перечитать список устройств.
     ListDevices,
@@ -524,6 +529,10 @@ pub enum SignalMessage {
     /// client -> server: вход по почте и паролю. Ответ: `Authenticated`,
     /// затем `Account`.
     PasswordLogin { email: String, password: String },
+    /// client -> server (слайс AD, D94): вход доменной учёткой техподдержки
+    /// (`user`, `ДОМЕН\user` или `user@domain`). Ответ: `Authenticated`;
+    /// при отказе `Error`.
+    AdLogin { login: String, password: String },
     /// client -> server: сменить почту аккаунта текущего владельца на
     /// `email`. `code` -- код, присланный на НОВЫЙ адрес обычным
     /// `EmailCodeRequest`; `password` -- ТЕКУЩИЙ пароль аккаунта. Ответ при
@@ -918,6 +927,7 @@ mod tests {
                 view_only: false,
             }],
             lan_hub: true,
+            ad_login: true,
         };
 
         let json = serde_json::to_string(&authenticated).expect("serialize");
@@ -936,6 +946,7 @@ mod tests {
                 token: Some("t".to_string()),
                 devices: Vec::new(),
                 lan_hub: false,
+                ad_login: false,
             }
         );
     }
@@ -946,6 +957,7 @@ mod tests {
             token: None,
             devices: Vec::new(),
             lan_hub: false,
+            ad_login: false,
         };
         let json = serde_json::to_string(&anonymous).expect("serialize");
         assert!(json.contains(r#""token":null"#), "{json}");
@@ -1061,6 +1073,10 @@ mod tests {
             },
             SignalMessage::PasswordLogin {
                 email: "a@b.co".to_string(),
+                password: "secret-pass".to_string(),
+            },
+            SignalMessage::AdLogin {
+                login: "CORP\\ivan".to_string(),
                 password: "secret-pass".to_string(),
             },
             SignalMessage::EmailChange {
@@ -1201,6 +1217,16 @@ mod tests {
             msg,
             SignalMessage::PasswordLogin {
                 email: "a@b.co".to_string(),
+                password: "p".to_string()
+            }
+        );
+        let msg: SignalMessage =
+            serde_json::from_str(r#"{"type":"ad_login","login":"u","password":"p"}"#)
+                .expect("deserialize");
+        assert_eq!(
+            msg,
+            SignalMessage::AdLogin {
+                login: "u".to_string(),
                 password: "p".to_string()
             }
         );

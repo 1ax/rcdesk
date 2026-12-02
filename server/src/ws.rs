@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use tokio::time::{interval, timeout, timeout_at, MissedTickBehavior};
 
 use crate::accounts::{self, EmailCodes};
+use crate::ad::{self, AdError, SharedDirectory};
 use crate::admin;
 use crate::app::{AppState, Liveness};
 use crate::db::{Db, SetEmailOutcome};
@@ -159,6 +160,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, info: ClientInfo) {
             login_limiter: &state.login_limiter,
             lan_hub: state.lan_hub,
             admin_emails: &state.admin_emails,
+            ad: state.directory.as_ref(),
         },
         info,
         liveness,
@@ -976,6 +978,24 @@ struct AccountDeps<'a> {
     lan_hub: bool,
     /// Почты администраторов (A3), нижний регистр; в LAN-хабе пусто.
     admin_emails: &'a [String],
+    /// Каталог AD (слайс AD, D94); `None` -- `AdLogin` отклоняется.
+    ad: Option<&'a SharedDirectory>,
+}
+
+/// Режимы сервера, которые `Authenticated` сообщает клиенту.
+#[derive(Clone, Copy)]
+struct Flags {
+    lan_hub: bool,
+    ad_login: bool,
+}
+
+impl AccountDeps<'_> {
+    fn flags(&self) -> Flags {
+        Flags {
+            lan_hub: self.lan_hub,
+            ad_login: self.ad.is_some(),
+        }
+    }
 }
 
 /// Сколько ждём отправки письма с кодом.
@@ -1139,7 +1159,7 @@ fn announce_owner(
     db: &Db,
     registry: &Registry,
     session: &Option<ClientSession>,
-    lan_hub: bool,
+    flags: Flags,
     tx: &Tx,
 ) {
     if let Some(current) = session {
@@ -1148,7 +1168,7 @@ fn announce_owner(
             registry,
             &current.owner_id,
             current.token.clone(),
-            lan_hub,
+            flags,
             tx,
         );
     }
@@ -1164,14 +1184,14 @@ fn ensure_owner(
     owner_limiter: &IpLimiter,
     ip: IpAddr,
     user_agent: &str,
-    lan_hub: bool,
+    flags: Flags,
     session: &mut Option<ClientSession>,
     tx: &Tx,
 ) -> Option<String> {
     match ensure_owner_quiet(db, owner_limiter, ip, user_agent, session) {
         Ensured::Existing(owner_id) => Some(owner_id),
         Ensured::Created(owner_id) => {
-            announce_owner(db, registry, session, lan_hub, tx);
+            announce_owner(db, registry, session, flags, tx);
             Some(owner_id)
         }
         Ensured::Limited => {
@@ -1309,7 +1329,7 @@ fn send_authenticated(
     registry: &Registry,
     owner_id: &str,
     token: String,
-    lan_hub: bool,
+    flags: Flags,
     tx: &Tx,
 ) {
     let devices = match device_entries_for_owner(db, registry, owner_id) {
@@ -1322,7 +1342,8 @@ fn send_authenticated(
     let _ = tx.send(SignalMessage::Authenticated {
         token: Some(token),
         devices,
-        lan_hub,
+        lan_hub: flags.lan_hub,
+        ad_login: flags.ad_login,
     });
 }
 
@@ -1474,7 +1495,7 @@ async fn handle_email_code_confirm(
             owner_limiter,
             ip,
             user_agent,
-            deps.lan_hub,
+            deps.flags(),
             session,
             tx,
         ) {
@@ -1502,7 +1523,7 @@ async fn handle_email_code_confirm(
             .and_then(|_| switch_to_account(db, session, &account_id, user_agent, now));
         match result {
             Ok(token) => {
-                send_authenticated(db, registry, &account_id, token, deps.lan_hub, tx);
+                send_authenticated(db, registry, &account_id, token, deps.flags(), tx);
                 send_account(db, deps.admin_emails, &account_id, tx);
             }
             Err(err) => {
@@ -1534,7 +1555,7 @@ async fn handle_email_code_confirm(
                 .as_ref()
                 .map(|s| s.token.clone())
                 .unwrap_or_default();
-            send_authenticated(db, registry, &owner_id, token, deps.lan_hub, tx);
+            send_authenticated(db, registry, &owner_id, token, deps.flags(), tx);
             send_account(db, deps.admin_emails, &owner_id, tx);
         }
         // Гонка: почту заняли между проверкой и вставкой.
@@ -1598,11 +1619,82 @@ async fn handle_password_login(
     let now = ice::now_unix() as i64;
     match switch_to_account(db, session, &account_id, user_agent, now) {
         Ok(token) => {
-            send_authenticated(db, registry, &account_id, token, deps.lan_hub, tx);
+            send_authenticated(db, registry, &account_id, token, deps.flags(), tx);
             send_account(db, deps.admin_emails, &account_id, tx);
         }
         Err(err) => {
             tracing::error!(?err, "failed to sign in with password");
+            send_error(tx, "internal error");
+        }
+    }
+}
+
+/// `AdLogin` (слайс AD, D94): вход доменной учёткой техподдержки. Проверку
+/// делает каталог (LDAPS), сервер пароль не хранит. Токен лимита списывается
+/// до проверки; успех и «каталог недоступен» его возвращают (это не перебор).
+/// Каталог вызывается без мьютексов реестра и БД в руках.
+#[allow(clippy::too_many_arguments)]
+async fn handle_ad_login(
+    deps: AccountDeps<'_>,
+    db: &Db,
+    registry: &Registry,
+    session: &mut Option<ClientSession>,
+    ip: IpAddr,
+    user_agent: &str,
+    tx: &Tx,
+    login: &str,
+    password: &str,
+) {
+    let Some(directory) = deps.ad else {
+        send_error(tx, "domain login is disabled");
+        return;
+    };
+    if !deps.login_limiter.check(ip) {
+        tracing::warn!(%ip, "ad login rate-limited");
+        send_error(tx, "too many attempts");
+        return;
+    }
+    deps.login_limiter.spend(ip);
+    let user = match ad::precheck(login, password) {
+        Ok(login) => directory.authenticate(login, password).await,
+        Err(err) => Err(err),
+    };
+    let user = match user {
+        Ok(user) => user,
+        Err(AdError::Rejected) => {
+            tracing::warn!(%ip, "ad login rejected");
+            send_error(tx, "wrong login or password, or no access");
+            return;
+        }
+        Err(AdError::Unavailable) => {
+            tracing::warn!(%ip, "ad login: domain controller unavailable");
+            deps.login_limiter.refund(ip);
+            send_error(tx, "domain controller unavailable");
+            return;
+        }
+    };
+    deps.login_limiter.refund(ip);
+    let now = ice::now_unix() as i64;
+    let new_owner_id = random_token(16);
+    let result = db
+        .ad_login_owner(
+            &user.guid,
+            &user.sam,
+            user.display_name.as_deref(),
+            &new_owner_id,
+            now,
+        )
+        .and_then(|(owner_id, _created)| {
+            let token = switch_to_account(db, session, &owner_id, user_agent, now)?;
+            Ok((owner_id, token))
+        });
+    match result {
+        Ok((owner_id, token)) => {
+            tracing::info!(sam = %user.sam, "ad login accepted");
+            send_authenticated(db, registry, &owner_id, token, deps.flags(), tx);
+        }
+        Err(err) => {
+            tracing::error!(?err, "failed to sign in with ad");
             send_error(tx, "internal error");
         }
     }
@@ -1787,7 +1879,7 @@ async fn run_client(
                             token_id,
                             token: token.unwrap_or_default(),
                         });
-                        announce_owner(db, registry, &session, account_deps.lan_hub, &tx);
+                        announce_owner(db, registry, &session, account_deps.flags(), &tx);
                     }
                     Ok(None) => {
                         // Владелец заводится лениво (`ensure_owner`), не здесь.
@@ -1797,6 +1889,7 @@ async fn run_client(
                             token: None,
                             devices: Vec::new(),
                             lan_hub: account_deps.lan_hub,
+                            ad_login: account_deps.ad.is_some(),
                         });
                     }
                     Err(err) => {
@@ -1907,7 +2000,7 @@ async fn run_client(
                     owner_limiter,
                     ip,
                     &user_agent,
-                    account_deps.lan_hub,
+                    account_deps.flags(),
                     &mut session,
                     &tx,
                 ) else {
@@ -2004,7 +2097,7 @@ async fn run_client(
                         registry,
                         &owner_id,
                         token,
-                        account_deps.lan_hub,
+                        account_deps.flags(),
                         &tx,
                     ),
                     Err(err) => {
@@ -2051,6 +2144,20 @@ async fn run_client(
                     &tx,
                     &email,
                     password,
+                )
+                .await;
+            }
+            SignalMessage::AdLogin { login, password } => {
+                handle_ad_login(
+                    account_deps,
+                    db,
+                    registry,
+                    &mut session,
+                    ip,
+                    &user_agent,
+                    &tx,
+                    &login,
+                    &password,
                 )
                 .await;
             }
@@ -2281,7 +2388,7 @@ async fn run_client(
                     owner_limiter,
                     ip,
                     &user_agent,
-                    account_deps.lan_hub,
+                    account_deps.flags(),
                     &mut session,
                     &tx,
                 ) else {
@@ -2366,7 +2473,7 @@ async fn run_client(
                     owner_limiter,
                     ip,
                     &user_agent,
-                    account_deps.lan_hub,
+                    account_deps.flags(),
                     &mut session,
                     &tx,
                 ) else {
@@ -2645,7 +2752,7 @@ async fn run_client(
                         // Клиент узнаёт токен нового владельца и список уже с
                         // этим хостом.
                         if created {
-                            announce_owner(db, registry, &session, account_deps.lan_hub, &tx);
+                            announce_owner(db, registry, &session, account_deps.flags(), &tx);
                         }
                         notify_device_owners(db, registry, &host_id);
                     }
@@ -2948,5 +3055,191 @@ mod tests {
         assert_ne!(new_token, old_token);
         let tokens = db.tokens_for_owner(&same).expect("tokens");
         assert_eq!(tokens.len(), 1, "old token deleted, new one issued");
+    }
+
+    // --- AdLogin (слайс AD, D94) ---
+
+    use crate::ad::fake::FakeDirectory;
+    use crate::ad::AdUser;
+    use crate::mail::DisabledMailer;
+
+    struct AdHarness {
+        db: Db,
+        registry: Registry,
+        mailer: SharedMailer,
+        codes: EmailCodes,
+        email_limiter: IpLimiter,
+        login_limiter: IpLimiter,
+        session: Option<ClientSession>,
+        tx: Tx,
+        rx: tokio::sync::mpsc::Receiver<SignalMessage>,
+        ip: IpAddr,
+    }
+
+    impl AdHarness {
+        fn new() -> Self {
+            let (tx, rx, _kill) = Tx::channel();
+            Self {
+                db: Db::in_memory().expect("db"),
+                registry: Registry::new(),
+                mailer: std::sync::Arc::new(DisabledMailer),
+                codes: EmailCodes::new(),
+                email_limiter: IpLimiter::new(5, Duration::from_secs(3600)),
+                login_limiter: IpLimiter::new(1, Duration::from_secs(3600)),
+                session: None,
+                tx,
+                rx,
+                ip: "10.0.0.1".parse().expect("ip"),
+            }
+        }
+
+        async fn login(
+            &mut self,
+            directory: Option<&SharedDirectory>,
+            login: &str,
+            password: &str,
+        ) -> SignalMessage {
+            let deps = AccountDeps {
+                mailer: &self.mailer,
+                email_codes: &self.codes,
+                email_code_limiter: &self.email_limiter,
+                login_limiter: &self.login_limiter,
+                lan_hub: false,
+                admin_emails: &[],
+                ad: directory,
+            };
+            handle_ad_login(
+                deps,
+                &self.db,
+                &self.registry,
+                &mut self.session,
+                self.ip,
+                "UA",
+                &self.tx,
+                login,
+                password,
+            )
+            .await;
+            self.rx.try_recv().expect("a reply")
+        }
+    }
+
+    fn ivan(guid: &str, sam: &str, name: Option<&str>) -> Result<AdUser, AdError> {
+        Ok(AdUser {
+            guid: guid.to_string(),
+            sam: sam.to_string(),
+            display_name: name.map(str::to_string),
+        })
+    }
+
+    #[tokio::test]
+    async fn ad_login_creates_owner_row_and_token_then_reuses_the_owner() {
+        let fake = FakeDirectory::new(ivan("g1", "ivan", Some("Иван")));
+        let directory: SharedDirectory = fake.clone();
+        let mut h = AdHarness::new();
+        // Лимит большой, чтобы повторные входы не упирались в него.
+        h.login_limiter = IpLimiter::new(10, Duration::from_secs(3600));
+
+        let first = h.login(Some(&directory), "ivan", "pw").await;
+        let SignalMessage::Authenticated {
+            token: Some(token),
+            ad_login: true,
+            lan_hub: false,
+            ..
+        } = first
+        else {
+            panic!("expected Authenticated with ad_login, got {first:?}");
+        };
+        let owner = h.session.as_ref().expect("session").owner_id.clone();
+        assert_eq!(
+            h.db.token_by_hash(&crate::devices::hash_secret(&token))
+                .expect("lookup")
+                .map(|(o, _)| o),
+            Some(owner.clone())
+        );
+        let row = h.db.ad_user("g1").expect("row").expect("row");
+        assert_eq!((row.0.as_str(), row.1.as_deref()), ("ivan", Some("Иван")));
+
+        // Новое соединение, тот же guid, сменились sam и displayName.
+        *fake.result.lock().expect("fake") = ivan("g1", "ivan.p", Some("Иван П."));
+        h.session = None;
+        let second = h.login(Some(&directory), "ivan.p", "pw").await;
+        assert!(matches!(second, SignalMessage::Authenticated { .. }));
+        assert_eq!(h.session.as_ref().expect("session").owner_id, owner);
+        let row = h.db.ad_user("g1").expect("row").expect("row");
+        assert_eq!(
+            (row.0.as_str(), row.1.as_deref()),
+            ("ivan.p", Some("Иван П."))
+        );
+    }
+
+    #[tokio::test]
+    async fn ad_login_rejected_spends_the_limiter_token() {
+        let fake = FakeDirectory::new(Err(AdError::Rejected));
+        let directory: SharedDirectory = fake.clone();
+        let mut h = AdHarness::new();
+
+        let reply = h.login(Some(&directory), "ivan", "bad").await;
+        assert!(
+            matches!(&reply, SignalMessage::Error { message } if message.contains("wrong login")),
+            "{reply:?}"
+        );
+        assert!(h.session.is_none());
+        assert!(!h.login_limiter.check(h.ip), "токен потрачен");
+        let blocked = h.login(Some(&directory), "ivan", "bad").await;
+        assert!(
+            matches!(&blocked, SignalMessage::Error { message } if message == "too many attempts")
+        );
+        assert_eq!(fake.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn ad_login_unavailable_refunds_the_limiter_token() {
+        let fake = FakeDirectory::new(Err(AdError::Unavailable));
+        let directory: SharedDirectory = fake.clone();
+        let mut h = AdHarness::new();
+
+        let reply = h.login(Some(&directory), "ivan", "pw").await;
+        assert!(
+            matches!(&reply, SignalMessage::Error { message } if message.contains("unavailable")),
+            "{reply:?}"
+        );
+        assert!(h.login_limiter.check(h.ip), "токен возвращён");
+        assert!(h.session.is_none());
+    }
+
+    #[tokio::test]
+    async fn ad_login_empty_or_oversized_input_never_reaches_the_directory() {
+        let fake = FakeDirectory::new(ivan("g1", "ivan", None));
+        let directory: SharedDirectory = fake.clone();
+        let long_login = "a".repeat(ad::MAX_LOGIN_CHARS + 1);
+        let long_password = "p".repeat(ad::MAX_PASSWORD_CHARS + 1);
+        for (login, password) in [
+            ("", "pw"),
+            ("ivan", ""),
+            ("   ", "pw"),
+            (long_login.as_str(), "pw"),
+            ("ivan", long_password.as_str()),
+        ] {
+            let mut h = AdHarness::new();
+            let reply = h.login(Some(&directory), login, password).await;
+            assert!(
+                matches!(&reply, SignalMessage::Error { message } if message.contains("wrong login")),
+                "{reply:?}"
+            );
+            assert!(h.session.is_none());
+        }
+        assert_eq!(fake.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn ad_login_is_an_error_when_the_mode_is_off() {
+        let mut h = AdHarness::new();
+        let reply = h.login(None, "ivan", "pw").await;
+        assert!(
+            matches!(&reply, SignalMessage::Error { message } if message.contains("disabled")),
+            "{reply:?}"
+        );
+        assert!(h.login_limiter.check(h.ip), "без AD токен не тратится");
     }
 }
