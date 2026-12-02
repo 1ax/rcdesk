@@ -105,6 +105,18 @@
   `active directory login: true`, `/` и `/help.html` 200. Хост: `rcdesk-setup.exe /VERYSILENT /SERVER=<имя>:443`
   (без порта ставится 8443), сертификат — TOFU. Гейты: server lib `250`, host lib `659`, web `Tests  641 passed (641)`.
   Разрешение владельца: push `wip/ad` до конца слайса.
+- **AD-3 ✅ (`638a5ef`):** форма «Вход для техподдержки» (`web/src/adLogin.ts`), `Authenticated.ad_user` → «Вы вошли как …» +
+  «Выйти», скрыты PIN-панель, аккаунт, «+ Добавить»; блок скачивания и инструкция остаются; подсказка пустого списка;
+  ошибки AD по-русски. Гейты: server lib `252 passed; 0 failed; 2 ignored`, web `Tests  658 passed (658)`.
+- **Живая проверка AD (Mac, 02.12):** debug-сервер (AD + HTTPS 18443 + `web/dist`) против `rcdesk-ad`, синтетический хост
+  `HOME=<scratch> serve --synthetic --no-input --server wss://127.0.0.1:18443/ws` (TOFU, файлы в scratch). Chrome
+  (Playwright, `ignoreHTTPSErrors`): вход support1 → хост сам в списке → сеанс 1280×720 без STUN/TURN; `samba-tool user
+  disable support1` 06:59:04 → перепроверка 07:03:18: сеанс оборван (хост `session ended by peer`), вкладка — форма
+  «Сеанс входа завершён», токен стёрт; журнал `support1 (Иван Петров) | revoked`; после `enable` вход `TESTRC\support1` —
+  тот же владелец. Firefox 157 (geckodriver): вход `support1@test.rcdesk.lan` + сеанс 1280×720. Яндекс (Chromium) не
+  проверялся отдельно. Скриншоты `ad-login.jpg`/`ad-list.jpg` (`c346167`, имя Mac подменено на `BUH-PC-07`).
+- **Осталось:** AD-4 окно «Разрешить?» на хосте (одна настройка на сервер), AD-5 GPO-сценарий; проверка на настоящем AD —
+  у заказчика (AD CS-сертификат, LDAPS 636, TOFU хоста при сертификате AD CS). Ветка `wip/ad` → `main` — по слову владельца.
 
 **2026-12-01 (поздний вечер): TURN-443 — решение владельца «оставить как есть» (не долг).**
 - Разведка: у VPS один IPv4, 443 (v4 и v6) занят nginx FastPanel; nginx 1.30.8 с `stream`/`ssl_preread`; на SNI
