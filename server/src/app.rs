@@ -122,6 +122,9 @@ pub struct AppState {
     /// Каталог AD (слайс AD, D94); `None` -- вход доменной учёткой выключен.
     /// Клиент узнаёт о режиме из `Authenticated.ad_login`.
     pub directory: Option<SharedDirectory>,
+    /// AD-4 (D94): спрашивать пользователя ПК перед сеансом доменного
+    /// владельца. Всегда `false` без `directory`.
+    pub ad_confirm: bool,
 }
 
 pub fn app(
@@ -155,12 +158,15 @@ pub fn app_with_admins(
         false,
         admin_emails,
         None,
+        false,
     )
 }
 
 /// Как [`app_with_admins`], плюс каталог AD (слайс AD, D94): `directory` --
 /// `Some`, если задан `RCDESK_AD_URL`; тогда `Authenticated.ad_login == true`
-/// и принимается `AdLogin`.
+/// и принимается `AdLogin`. `ad_confirm` (AD-4): окно «Разрешить подключение?»
+/// на ПК; без `directory` игнорируется.
+#[allow(clippy::too_many_arguments)]
 pub fn app_with_directory(
     registry: Registry,
     ice: IceConfig,
@@ -169,6 +175,7 @@ pub fn app_with_directory(
     mailer: SharedMailer,
     admin_emails: Vec<String>,
     directory: Option<SharedDirectory>,
+    ad_confirm: bool,
 ) -> Router {
     build_app(
         registry,
@@ -181,6 +188,7 @@ pub fn app_with_directory(
         false,
         admin_emails,
         directory,
+        ad_confirm,
     )
 }
 
@@ -226,6 +234,7 @@ pub fn app_full(
         false,
         admin_emails,
         None,
+        false,
     )
 }
 
@@ -249,6 +258,7 @@ pub fn app_with_limits(
         false,
         Vec::new(),
         None,
+        false,
     )
 }
 
@@ -272,6 +282,7 @@ pub fn lan_hub_app(
         true,
         Vec::new(),
         None,
+        false,
     )
 }
 
@@ -287,6 +298,7 @@ fn build_app(
     lan_hub: bool,
     admin_emails: Vec<String>,
     directory: Option<SharedDirectory>,
+    ad_confirm: bool,
 ) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
@@ -310,6 +322,7 @@ fn build_app(
             lan_hub,
             admin_emails: Arc::new(admin_emails),
             trust_proxy_headers: !lan_hub,
+            ad_confirm: ad_confirm && directory.is_some(),
             directory,
         })
 }

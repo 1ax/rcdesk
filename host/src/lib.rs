@@ -22,6 +22,7 @@ pub mod app;
 pub mod build_info;
 pub mod capture;
 pub mod clipboard;
+pub mod consent;
 pub mod cursor;
 pub mod curtain;
 pub mod device;

@@ -229,6 +229,25 @@ pub fn directory_from_env() -> anyhow::Result<Option<SharedDirectory>> {
     }
 }
 
+/// `RCDESK_AD_CONFIRM` ("1"/"true" -- вкл), AD-4: окно подтверждения на ПК.
+/// Действует только в AD-режиме (`ad_mode`); без него флаг игнорируется с
+/// предупреждением.
+pub fn confirm_from_env(ad_mode: bool) -> bool {
+    confirm_from_value(std::env::var("RCDESK_AD_CONFIRM").ok().as_deref(), ad_mode)
+}
+
+fn confirm_from_value(value: Option<&str>, ad_mode: bool) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    let on = matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true");
+    if on && !ad_mode {
+        tracing::warn!("RCDESK_AD_CONFIRM задан без AD-режима (RCDESK_AD_URL): игнорируется");
+        return false;
+    }
+    on
+}
+
 #[cfg(feature = "ad")]
 pub use ldap::LdapDirectory;
 
@@ -781,5 +800,25 @@ mod live_tests {
         let missing = "00".repeat(16);
         assert_eq!(dir.still_allowed(&missing).await, Ok(false), "нет такого");
         assert_eq!(dir.still_allowed("zz").await, Ok(false), "мусорный guid");
+    }
+}
+
+#[cfg(test)]
+mod confirm_tests {
+    use super::confirm_from_value;
+
+    #[test]
+    fn confirm_flag_is_on_only_for_1_or_true_in_ad_mode() {
+        assert!(confirm_from_value(Some("1"), true));
+        assert!(confirm_from_value(Some("true"), true));
+        assert!(confirm_from_value(Some("TRUE"), true));
+        assert!(!confirm_from_value(Some("0"), true));
+        assert!(!confirm_from_value(Some("yes"), true));
+        assert!(!confirm_from_value(None, true));
+    }
+
+    #[test]
+    fn confirm_flag_is_ignored_without_ad_mode() {
+        assert!(!confirm_from_value(Some("1"), false));
     }
 }

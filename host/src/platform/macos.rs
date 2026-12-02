@@ -1,5 +1,6 @@
 pub mod activity;
 pub mod autostart;
+pub mod consent;
 pub mod curtain;
 pub mod display_wake;
 pub mod displays;

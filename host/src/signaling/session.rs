@@ -453,6 +453,9 @@ pub(super) struct ActiveSession {
     /// slice 3.2e will feed it into the data channel encryption.
     #[allow(dead_code)]
     pub(super) session_key: Option<crate::access::SessionKey>,
+    /// AD-4: пока жив, отмечает в `ConsentGate`, что разрешённый сеанс идёт;
+    /// при падении сеанса запускает окно повтора без вопроса (120 с).
+    pub(super) _consent_guard: Option<crate::consent::GrantGuard>,
 }
 
 /// Slice 3.5b: pure decision logic for the `RTCPeerConnectionState::Disconnected`
@@ -585,6 +588,18 @@ pub(super) struct PendingAuth {
     /// matched by `handle_session_event`'s `AuthTimeout` arm against a timer
     /// armed for it, same reasoning as `DisconnectGrace`'s `epoch`.
     pub(super) generation: u64,
+    /// AD-4: `Some` -- ждём ответа пользователя ПК на окно «Разрешить
+    /// подключение?» (пароль ещё не спрашивали): `PakeStart` в это время
+    /// игнорируется, чтобы клиент не обошёл вопрос.
+    pub(super) consent: Option<ConsentWait>,
+}
+
+/// AD-4: что нужно, чтобы продолжить `PeerJoined` после ответа на окно.
+pub(super) struct ConsentWait {
+    /// Санитизированное имя из `PeerJoined.consent_from`.
+    pub(super) name: String,
+    /// `registered_ice_servers` соединения, на котором пришёл `PeerJoined`.
+    pub(super) registered_ice_servers: Vec<proto::signal::IceServer>,
 }
 
 /// The one active session's state (if any), owned by `app::run_agent`

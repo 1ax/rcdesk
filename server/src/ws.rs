@@ -161,6 +161,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, info: ClientInfo) {
             lan_hub: state.lan_hub,
             admin_emails: &state.admin_emails,
             ad: state.directory.as_ref(),
+            ad_confirm: state.ad_confirm,
         },
         info,
         liveness,
@@ -992,6 +993,9 @@ struct AccountDeps<'a> {
     admin_emails: &'a [String],
     /// Каталог AD (слайс AD, D94); `None` -- `AdLogin` отклоняется.
     ad: Option<&'a SharedDirectory>,
+    /// AD-4: хост спрашивает пользователя ПК перед сеансом доменного
+    /// владельца (`RCDESK_AD_CONFIRM`, только вместе с `ad`).
+    ad_confirm: bool,
 }
 
 /// Режимы сервера, которые `Authenticated` сообщает клиенту.
@@ -1404,6 +1408,18 @@ fn send_error(tx: &Tx, message: &str) {
     let _ = tx.send(SignalMessage::Error {
         message: message.to_string(),
     });
+}
+
+/// AD-4: имя для окна подтверждения на ПК -- отображаемое имя доменного
+/// владельца (как `ad_user` в `Authenticated`); `None` для не-AD владельца.
+fn ad_consent_name(db: &Db, owner_id: &str) -> Option<String> {
+    match db.ad_display_name(owner_id) {
+        Ok(name) => name,
+        Err(err) => {
+            tracing::error!(?err, "failed to load ad display name for consent");
+            None
+        }
+    }
 }
 
 /// `Authenticated` с устройствами владельца (ошибка загрузки устройств --
@@ -2358,10 +2374,18 @@ async fn run_client(
                             "device",
                             &user_agent,
                         );
+                        // AD-4: окно подтверждения на ПК -- только если
+                        // включено и владелец пришёл из AD.
+                        let consent_from = if account_deps.ad_confirm {
+                            ad_consent_name(db, &owner_id)
+                        } else {
+                            None
+                        };
                         let _ = tx.send(SignalMessage::Joined {
                             session_id: session_id.clone(),
                             host_name,
                             ice_servers: ice.ice_servers(ice::now_unix(), &session_id),
+                            awaiting_consent: consent_from.is_some(),
                             // `device_id` is the same id the client already
                             // used to ask for this connection (slice 3.5b):
                             // every registered host is a persistent device
@@ -2372,6 +2396,7 @@ async fn run_client(
                             ice_servers: ice.ice_servers(ice::now_unix(), &session_id),
                             session_id,
                             view_only: pair_view_only(db, &owner_id, &device_id),
+                            consent_from,
                         });
                         notify_device_owners(db, registry, &device_id);
                     }
@@ -2835,6 +2860,7 @@ async fn run_client(
                             // back so the client can reconnect to the same
                             // device later without a PIN (slice 3.5b).
                             device_id: Some(host_id.clone()),
+                            awaiting_consent: false,
                         });
                         // VM-5: флаг пары только если связь уже была до этого
                         // входа (`link_device` ниже): новая привязка и
@@ -2846,6 +2872,7 @@ async fn run_client(
                             ice_servers: ice.ice_servers(ice::now_unix(), &session_id),
                             session_id,
                             view_only,
+                            consent_from: None,
                         });
                         if let Some(pin) = new_pin {
                             let _ = host_tx.send(SignalMessage::PinChanged { pin });
@@ -3216,6 +3243,7 @@ mod tests {
                 lan_hub: false,
                 admin_emails: &[],
                 ad: directory,
+                ad_confirm: false,
             };
             handle_ad_login(
                 deps,

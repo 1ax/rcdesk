@@ -410,7 +410,9 @@ async fn client_join_succeeds_and_host_is_notified() {
             host_name,
             ice_servers,
             device_id,
+            awaiting_consent,
         } => {
+            assert!(!awaiting_consent, "PIN-вход: окна согласия нет");
             assert_eq!(host_name, "My Mac");
             assert!(!ice_servers.is_empty());
             assert!(ice_servers[0].urls[0].starts_with("stun:"));
@@ -428,7 +430,9 @@ async fn client_join_succeeds_and_host_is_notified() {
             session_id,
             ice_servers,
             view_only,
+            consent_from,
         } => {
+            assert_eq!(consent_from, None);
             assert!(!view_only, "анонимный PIN: флаг пары не применяется");
             assert_eq!(session_id, session_id_client);
             assert!(!ice_servers.is_empty());
@@ -5379,6 +5383,11 @@ impl Directory for StubDirectory {
 
 /// Сервер в AD-режиме (каталог-заглушка) и доступ к его БД.
 async fn spawn_ad_server() -> (String, Db) {
+    spawn_ad_server_with(false).await
+}
+
+/// То же, но с флагом `RCDESK_AD_CONFIRM` (AD-4) явным параметром.
+async fn spawn_ad_server_with(ad_confirm: bool) -> (String, Db) {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind ephemeral port");
@@ -5400,6 +5409,7 @@ async fn spawn_ad_server() -> (String, Db) {
                 std::sync::Arc::new(rcdesk_server::mail::DisabledMailer),
                 Vec::new(),
                 Some(directory),
+                ad_confirm,
             )
             .into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
@@ -5657,4 +5667,42 @@ async fn ad_mode_disables_every_owner_creating_message_and_creates_no_owner() {
     send(&mut anon, &SignalMessage::ListDevices).await;
     assert!(expect_devices(&mut anon).await.is_empty());
     assert!(db.admin_owner_rows().expect("owners").is_empty());
+}
+
+/// AD-4: `ConnectDevice` доменного владельца `login`; возвращает
+/// `awaiting_consent` из `Joined` и `consent_from` из `PeerJoined`.
+async fn ad_connect_consent(ad_confirm: bool, login: &str) -> (bool, Option<String>) {
+    let (url, _db) = spawn_ad_server_with(ad_confirm).await;
+    let (mut host, host_id) = register_host_id(&url).await;
+    let (mut owner, _, _) = ad_client(&url, login).await;
+    send(
+        &mut owner,
+        &SignalMessage::ConnectDevice { device_id: host_id },
+    )
+    .await;
+    let awaiting = match recv(&mut owner).await {
+        SignalMessage::Joined {
+            awaiting_consent, ..
+        } => awaiting_consent,
+        other => panic!("expected joined, got {other:?}"),
+    };
+    let consent_from = match recv(&mut host).await {
+        SignalMessage::PeerJoined { consent_from, .. } => consent_from,
+        other => panic!("expected peer_joined, got {other:?}"),
+    };
+    (awaiting, consent_from)
+}
+
+#[tokio::test]
+async fn ad_connect_with_confirm_flag_asks_the_host_to_get_consent() {
+    let (awaiting, consent_from) = ad_connect_consent(true, "ivan").await;
+    assert!(awaiting);
+    assert_eq!(consent_from.as_deref(), Some("Иван"));
+}
+
+#[tokio::test]
+async fn ad_connect_without_confirm_flag_has_no_consent() {
+    let (awaiting, consent_from) = ad_connect_consent(false, "ivan").await;
+    assert!(!awaiting);
+    assert_eq!(consent_from, None);
 }

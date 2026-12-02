@@ -1,6 +1,7 @@
 mod auth;
 mod auth_pending;
 mod commands;
+mod consent;
 mod curtain;
 mod grace;
 mod start;
@@ -182,6 +183,7 @@ pub(super) async fn start_active_session_for_peer(
             session_id: "sess-1".to_string(),
             ice_servers: vec![],
             view_only: peer_view_only,
+            consent_from: None,
         },
         ctx,
         &[],

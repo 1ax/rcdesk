@@ -49,6 +49,10 @@ pub enum ByeReason {
     DisplayUnavailable,
     /// Видеоконвейер хоста (захват экрана или кодер) остановился с ошибкой; подробности в логе хоста.
     VideoFailed,
+    /// Слайс AD (AD-4): пользователь ПК нажал «Нет» в окне «Разрешить подключение?».
+    ConsentDeclined,
+    /// Слайс AD (AD-4): пользователь ПК не ответил на окно за 30 секунд.
+    ConsentTimeout,
 }
 
 /// Постоянные креды устройства (слайс 3.1): сервер выдаёт их при первой
@@ -374,6 +378,11 @@ pub enum SignalMessage {
         ice_servers: Vec<IceServer>,
         #[serde(default)]
         device_id: Option<String>,
+        /// Слайс AD (AD-4): `true` -- хост спросит пользователя ПК перед
+        /// сеансом (окно «Разрешить подключение?»); веб показывает ожидание.
+        /// `#[serde(default)]`: старый сервер поля не шлёт -> `false`.
+        #[serde(default)]
+        awaiting_consent: bool,
     },
     /// server -> host. `ice_servers` are freshly minted for this session
     /// (same call as `Joined`'s), so a host that has been running for a
@@ -392,6 +401,13 @@ pub enum SignalMessage {
         /// старый сервер/LAN-хаб поля не шлёт -> `false`.
         #[serde(default)]
         view_only: bool,
+        /// Слайс AD (AD-4): `Some(имя)` -- хост должен спросить пользователя
+        /// ПК перед сеансом; имя -- отображаемое имя доменного пользователя
+        /// (`ad_display_name`, иначе sam, как `ad_user` в `Authenticated`).
+        /// `#[serde(default)]`: старый сервер поля не шлёт -> `None`; старый
+        /// хост поле игнорирует.
+        #[serde(default)]
+        consent_from: Option<String>,
     },
     /// forwarded by server to the other side of the session. `auth` (slice
     /// 3.2e) is the host's proof that this offer's DTLS fingerprint is
@@ -791,6 +807,7 @@ mod tests {
                 credential: None,
             }],
             view_only: true,
+            consent_from: Some("Иван".to_string()),
         };
 
         let json = serde_json::to_string(&peer_joined).expect("serialize");
@@ -809,8 +826,57 @@ mod tests {
                 session_id: "abc123".to_string(),
                 ice_servers: Vec::new(),
                 view_only: false,
+                consent_from: None,
             }
         );
+    }
+
+    #[test]
+    fn consent_fields_serialize_and_default_when_absent() {
+        let json = serde_json::to_string(&SignalMessage::PeerJoined {
+            session_id: "s".to_string(),
+            ice_servers: Vec::new(),
+            view_only: false,
+            consent_from: Some("Иван".to_string()),
+        })
+        .expect("serialize");
+        assert!(json.contains(r#""consent_from":"Иван""#), "{json}");
+
+        let json = serde_json::to_string(&SignalMessage::Joined {
+            session_id: "s".to_string(),
+            host_name: "h".to_string(),
+            ice_servers: Vec::new(),
+            device_id: None,
+            awaiting_consent: true,
+        })
+        .expect("serialize");
+        assert!(json.contains(r#""awaiting_consent":true"#), "{json}");
+
+        let msg: SignalMessage = serde_json::from_str(
+            r#"{"type":"joined","session_id":"s","host_name":"h","ice_servers":[]}"#,
+        )
+        .expect("old joined");
+        assert!(matches!(
+            msg,
+            SignalMessage::Joined {
+                awaiting_consent: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn consent_bye_reasons_use_snake_case() {
+        assert_eq!(
+            serde_json::to_string(&ByeReason::ConsentDeclined).expect("serialize"),
+            r#""consent_declined""#
+        );
+        assert_eq!(
+            serde_json::to_string(&ByeReason::ConsentTimeout).expect("serialize"),
+            r#""consent_timeout""#
+        );
+        let back: ByeReason = serde_json::from_str(r#""consent_timeout""#).expect("deserialize");
+        assert_eq!(back, ByeReason::ConsentTimeout);
     }
 
     #[test]
@@ -1280,6 +1346,7 @@ mod tests {
             host_name: "My Mac".to_string(),
             ice_servers: Vec::new(),
             device_id: Some("dev123".to_string()),
+            awaiting_consent: false,
         };
 
         let json = serde_json::to_string(&joined).expect("serialize");
@@ -1300,6 +1367,7 @@ mod tests {
                 host_name: "My Mac".to_string(),
                 ice_servers: Vec::new(),
                 device_id: None,
+                awaiting_consent: false,
             }
         );
     }

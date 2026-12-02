@@ -1,4 +1,5 @@
 pub mod autostart;
+pub mod consent;
 pub mod d3d;
 pub mod desktop;
 pub mod dpi;

@@ -755,6 +755,7 @@ mod tests {
                 session_id: "sess-1".to_string(),
                 ice_servers: vec![],
                 view_only: false,
+                consent_from: None,
             })
             .unwrap();
             ws.send(Message::text(peer_joined)).await.unwrap();

@@ -168,6 +168,12 @@ fn try_switch(st: &mut ThreadState) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Имя рабочего стола по хендлу (для проверки «спросить некого», AD-4);
+/// ошибка чтения -- `None`.
+pub(super) fn name_of(hdesk: HDESK) -> Option<String> {
+    desktop_name(hdesk).ok()
+}
+
 fn close(hdesk: HDESK) {
     // Safety: `hdesk` открыт нами и больше не используется; для привязанного
     // потока старый хендл закрывают уже после успешного `SetThreadDesktop`.

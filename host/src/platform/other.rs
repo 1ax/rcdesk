@@ -36,6 +36,18 @@ pub(super) fn computer_name() -> Option<String> {
     }
 }
 
+/// Окна согласия нет (D94, AD-4): хосты только macOS/Windows, на остальных
+/// платформах спрашивать некого -- сеанс пускается без вопроса.
+pub mod consent {
+    use std::time::Duration;
+
+    use crate::consent::ConsentAnswer;
+
+    pub fn ask_consent(_name: &str, _timeout: Duration) -> ConsentAnswer {
+        ConsentAnswer::NobodyThere
+    }
+}
+
 /// Самообновление не поддерживается (D50c): хосты только macOS/Windows, модуль
 /// нужен, чтобы workspace собирался на Linux в CI.
 pub mod update {

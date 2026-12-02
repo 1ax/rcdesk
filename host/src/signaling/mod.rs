@@ -183,6 +183,10 @@ pub struct HostContext {
     /// Каталог данных с `settings.json`: в начале каждого сеанса из него
     /// читается режим просмотра по умолчанию (VM-1).
     pub settings_dir: std::path::PathBuf,
+    /// Окно «Разрешить подключение?» и память о разрешении (AD-4, D94):
+    /// спрашиваем, только если `PeerJoined.consent_from` задан. По умолчанию
+    /// -- настоящее окно платформы; в тестах подставляется фейк.
+    pub consent: crate::consent::ConsentGate,
 }
 
 /// One host agent's current phase, as reported through the `watch` channel
@@ -278,6 +282,9 @@ pub(crate) fn test_ctx() -> HostContext {
             std::process::id(),
             std::thread::current().id()
         )),
+        consent: crate::consent::ConsentGate::with_ask(Arc::new(|_, _| {
+            crate::consent::ConsentAnswer::Allowed
+        })),
     }
 }
 

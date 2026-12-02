@@ -30,14 +30,28 @@ ifaces: Array<NetIface>,
  * D92: ОС хоста (сервер хранит её для списка устройств и подсказок
  * клиента). `#[serde(default)]`: старый хост поля не шлёт = `None`.
  */
-os: HostOs | null, } | { "type": "registered", host_id: string, pin: string, ice_servers: Array<IceServer>, device: DeviceCredentials | null, } | { "type": "pin_changed", pin: string, } | { "type": "join", pin: string, } | { "type": "joined", session_id: string, host_name: string, ice_servers: Array<IceServer>, device_id: string | null, } | { "type": "peer_joined", session_id: string, ice_servers: Array<IceServer>, 
+os: HostOs | null, } | { "type": "registered", host_id: string, pin: string, ice_servers: Array<IceServer>, device: DeviceCredentials | null, } | { "type": "pin_changed", pin: string, } | { "type": "join", pin: string, } | { "type": "joined", session_id: string, host_name: string, ice_servers: Array<IceServer>, device_id: string | null, 
+/**
+ * Слайс AD (AD-4): `true` -- хост спросит пользователя ПК перед
+ * сеансом (окно «Разрешить подключение?»); веб показывает ожидание.
+ * `#[serde(default)]`: старый сервер поля не шлёт -> `false`.
+ */
+awaiting_consent: boolean, } | { "type": "peer_joined", session_id: string, ice_servers: Array<IceServer>, 
 /**
  * VM-5: личная настройка «режим просмотра» владельца, который
  * подключается (пара владелец + устройство). Итог на хосте =
  * локальная настройка хоста OR это поле. `#[serde(default)]`:
  * старый сервер/LAN-хаб поля не шлёт -> `false`.
  */
-view_only: boolean, } | { "type": "offer", session_id: string, sdp: string, auth: string | null, } | { "type": "answer", session_id: string, sdp: string, auth: string | null, } | { "type": "ice", session_id: string, candidate: IceCandidate, } | { "type": "bye", session_id: string, reason?: ByeReason | null, } | { "type": "client_auth", token: string | null, } | { "type": "authenticated", token: string | null, devices: Array<DeviceEntry>, 
+view_only: boolean, 
+/**
+ * Слайс AD (AD-4): `Some(имя)` -- хост должен спросить пользователя
+ * ПК перед сеансом; имя -- отображаемое имя доменного пользователя
+ * (`ad_display_name`, иначе sam, как `ad_user` в `Authenticated`).
+ * `#[serde(default)]`: старый сервер поля не шлёт -> `None`; старый
+ * хост поле игнорирует.
+ */
+consent_from: string | null, } | { "type": "offer", session_id: string, sdp: string, auth: string | null, } | { "type": "answer", session_id: string, sdp: string, auth: string | null, } | { "type": "ice", session_id: string, candidate: IceCandidate, } | { "type": "bye", session_id: string, reason?: ByeReason | null, } | { "type": "client_auth", token: string | null, } | { "type": "authenticated", token: string | null, devices: Array<DeviceEntry>, 
 /**
  * server -> client (D47): сервер — LAN-хаб: аккаунтов, passkey и
  * почты нет, клиент прячет их UI. `#[serde(default)]`: старый сервер

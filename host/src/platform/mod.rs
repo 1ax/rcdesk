@@ -36,6 +36,10 @@ pub use macos::activity;
 /// subcommand itself doesn't need cfg-gating either.
 #[cfg(target_os = "macos")]
 pub use macos::autostart;
+/// Окно «Разрешить подключение?» (AD-4, D94): `ask_consent(имя, таймаут)`.
+/// macOS -- `osascript`, Windows -- `WTSSendMessageW`, остальные -- без окна.
+#[cfg(target_os = "macos")]
+pub use macos::consent;
 /// Шторка (4.2c2): только macOS, только `rcdesk-agent`.
 #[cfg(target_os = "macos")]
 pub use macos::curtain;
@@ -46,6 +50,10 @@ pub use macos::fullmode;
 /// Переключение раскладки (4.6c): только macOS.
 #[cfg(target_os = "macos")]
 pub use macos::input_source;
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub use other::consent;
+#[cfg(target_os = "windows")]
+pub use windows::consent;
 
 /// Дешёвый опрос геометрии дисплеев (V-2): только macOS.
 #[cfg(target_os = "macos")]

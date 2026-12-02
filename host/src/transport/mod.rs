@@ -548,6 +548,14 @@ pub enum SessionEvent {
     /// new `PeerJoined` already superseded) is recognized as stale and
     /// ignored.
     AuthTimeout { session_id: String, generation: u64 },
+    /// AD-4: пользователь ПК ответил на окно «Разрешить подключение?» (или
+    /// окно закрылось по таймауту). `generation` -- как у `AuthTimeout`:
+    /// ответ для уже сменившегося ожидания игнорируется.
+    ConsentAnswered {
+        session_id: String,
+        generation: u64,
+        answer: crate::consent::ConsentAnswer,
+    },
     /// D58: the video pipeline (screen capture or encoder) stopped with an
     /// error. Sent by the signaling layer's frame-forwarding task, not by
     /// anything in this module. `tag` is `PeerSession::tag()`, so

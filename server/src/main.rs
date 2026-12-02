@@ -1,4 +1,4 @@
-use rcdesk_server::ad::directory_from_env;
+use rcdesk_server::ad::{confirm_from_env, directory_from_env};
 use rcdesk_server::ad_recheck::spawn_ad_recheck;
 use rcdesk_server::admin::admin_emails_from_env;
 use rcdesk_server::app::{app_with_directory, spawn_pin_rotation, Liveness};
@@ -140,6 +140,8 @@ async fn main() -> anyhow::Result<()> {
     let shutdown_db = db.clone();
     let directory = directory_from_env()?;
     tracing::info!("active directory login: {}", directory.is_some());
+    let ad_confirm = confirm_from_env(directory.is_some());
+    tracing::info!("ad consent prompt on host: {ad_confirm}");
     // AD-1b: отзыв доступа со стороны каталога -- только в AD-режиме.
     if let Some(directory) = &directory {
         spawn_ad_recheck(db.clone(), registry.clone(), directory.clone());
@@ -163,6 +165,7 @@ async fn main() -> anyhow::Result<()> {
         mailer_from_env()?,
         admin_emails,
         directory,
+        ad_confirm,
     );
     #[cfg(feature = "https")]
     let (router, https_server) = match &https {

@@ -27,8 +27,8 @@ use super::display::{
     set_curtain, spawn_display_poll, switch_display, RecoveryBudget, DISPLAY_POLL_INTERVAL,
 };
 use super::session::{
-    auth_lockout_duration, next_auth_generation, ActiveSession, DisconnectGrace, PendingAuth,
-    AUTH_TIMEOUT, DISCONNECT_GRACE, MAX_AUTH_ATTEMPTS,
+    auth_lockout_duration, next_auth_generation, ActiveSession, ConsentWait, DisconnectGrace,
+    PendingAuth, AUTH_TIMEOUT, DISCONNECT_GRACE, MAX_AUTH_ATTEMPTS,
 };
 use super::start::{bye_for_start_error, peer_ice_servers, start_session};
 use super::{AgentCommand, AgentStatus, HostContext};
@@ -53,11 +53,13 @@ pub(super) async fn handle_signal_message(
             session_id,
             ice_servers,
             view_only,
+            consent_from,
         } => {
             on_peer_joined(
                 session_id,
                 ice_servers,
                 view_only,
+                consent_from,
                 ctx,
                 registered_ice_servers,
                 pin,
@@ -165,9 +167,93 @@ pub(super) async fn handle_signal_message(
     }
 }
 
-/// Handles `PeerJoined`: starts a session right away, or arms a password login first.
+/// Handles `PeerJoined`: (AD-4) asks the PC's user first when the server
+/// requires consent, then starts a session right away or arms a password
+/// login (`proceed_peer_joined`).
 #[allow(clippy::too_many_arguments)]
 async fn on_peer_joined(
+    session_id: String,
+    ice_servers: Vec<proto::signal::IceServer>,
+    peer_view_only: bool,
+    consent_from: Option<String>,
+    ctx: &HostContext,
+    registered_ice_servers: &[proto::signal::IceServer],
+    pin: &str,
+    status: &watch::Sender<AgentStatus>,
+    out_tx: &mpsc::UnboundedSender<SignalMessage>,
+    event_tx: mpsc::Sender<SessionEvent>,
+    active: &mut Option<ActiveSession>,
+    current_session_id: &mut Option<String>,
+    pending_auth: &mut Option<PendingAuth>,
+) {
+    // Slice 3.2c: a new `PeerJoined` supersedes any login the
+    // previous joining peer was in the middle of (and, AD-4, any
+    // consent question still unanswered).
+    *pending_auth = None;
+
+    if let Some(name) = consent_from {
+        let name = crate::consent::sanitize_name(&name);
+        if ctx.consent.needs(&name) {
+            // Вопрос блокирующий (до 30 с): отдельная blocking-задача,
+            // ответ приходит событием. Текущий активный сеанс не трогаем.
+            let generation = next_auth_generation();
+            *pending_auth = Some(PendingAuth {
+                session_id: session_id.clone(),
+                ice_servers,
+                peer_view_only,
+                login: None,
+                generation,
+                consent: Some(ConsentWait {
+                    name: name.clone(),
+                    registered_ice_servers: registered_ice_servers.to_vec(),
+                }),
+            });
+            tracing::info!(%session_id, %name, "asking the PC user for consent");
+            let ask = ctx.consent.ask_fn();
+            tokio::spawn(async move {
+                let answer = tokio::task::spawn_blocking(move || {
+                    ask(&name, crate::consent::CONSENT_TIMEOUT)
+                })
+                .await
+                .unwrap_or_else(|err| {
+                    tracing::warn!(?err, "consent task failed, treating as timeout");
+                    crate::consent::ConsentAnswer::TimedOut
+                });
+                let _ = event_tx
+                    .send(SessionEvent::ConsentAnswered {
+                        session_id,
+                        generation,
+                        answer,
+                    })
+                    .await;
+            });
+            return;
+        }
+        tracing::info!(%session_id, %name, "same user connected recently, consent not asked again");
+        ctx.consent.allow(&name, &session_id);
+    }
+
+    proceed_peer_joined(
+        session_id,
+        ice_servers,
+        peer_view_only,
+        ctx,
+        registered_ice_servers,
+        pin,
+        status,
+        out_tx,
+        event_tx,
+        active,
+        current_session_id,
+        pending_auth,
+    )
+    .await;
+}
+
+/// The body of `PeerJoined` handling that predates AD-4: starts a session
+/// right away, or arms a password login first.
+#[allow(clippy::too_many_arguments)]
+async fn proceed_peer_joined(
     session_id: String,
     ice_servers: Vec<proto::signal::IceServer>,
     peer_view_only: bool,
@@ -181,10 +267,6 @@ async fn on_peer_joined(
     current_session_id: &mut Option<String>,
     pending_auth: &mut Option<PendingAuth>,
 ) {
-    // Slice 3.2c: a new `PeerJoined` supersedes any login the
-    // previous joining peer was in the middle of.
-    *pending_auth = None;
-
     let access = ctx.access_store.load();
     if let crate::access::AccessLoad::Unusable(err) = &access {
         // Fail-closed: a password may be set but can't be read, so
@@ -207,6 +289,7 @@ async fn on_peer_joined(
             peer_view_only,
             login: None,
             generation,
+            consent: None,
         });
         tracing::info!(%session_id, "password required, waiting for client authentication");
         let _ = out_tx.send(SignalMessage::AuthRequired {
@@ -338,7 +421,7 @@ async fn on_pake_start(
     // where useful for debugging.
     let matches_pending = pending_auth
         .as_ref()
-        .is_some_and(|p| p.session_id == session_id);
+        .is_some_and(|p| p.session_id == session_id && p.consent.is_none());
     if !matches_pending {
         tracing::debug!(%session_id, "pake_start for no/unknown pending auth, ignoring");
         return;
@@ -599,6 +682,7 @@ async fn begin_session(
                     sdp,
                     auth,
                 });
+                let consent_guard = ctx.consent.guard_for(&session_id);
                 *current_session_id = Some(session_id);
                 let session_tag = parts.peer.tag();
                 let session_peer = Arc::clone(&parts.peer);
@@ -650,6 +734,7 @@ async fn begin_session(
                     }),
                     disconnect_grace: DisconnectGrace::default(),
                     session_key,
+                    _consent_guard: consent_guard,
                 });
             }
             Err(err) => {
@@ -788,6 +873,64 @@ pub(super) async fn handle_session_event(
                 });
             } else {
                 tracing::debug!(%session_id, generation, "stale auth timeout, ignoring");
+            }
+        }
+        // AD-4: пользователь ПК ответил на окно «Разрешить подключение?».
+        SessionEvent::ConsentAnswered {
+            session_id,
+            generation,
+            answer,
+        } => {
+            let matches_pending = pending_auth.as_ref().is_some_and(|p| {
+                p.session_id == session_id && p.generation == generation && p.consent.is_some()
+            });
+            if !matches_pending {
+                // Пришёл новый `PeerJoined`/`Bye`: ответ устарел (окно могло
+                // остаться на экране до своего таймаута).
+                tracing::debug!(%session_id, generation, "stale consent answer, ignoring");
+                return;
+            }
+            let Some(pending) = pending_auth.take() else {
+                return;
+            };
+            let Some(consent) = pending.consent else {
+                return;
+            };
+            match answer {
+                crate::consent::ConsentAnswer::Allowed
+                | crate::consent::ConsentAnswer::NobodyThere => {
+                    tracing::info!(%session_id, ?answer, "consent granted, continuing session start");
+                    ctx.consent.allow(&consent.name, &session_id);
+                    proceed_peer_joined(
+                        session_id,
+                        pending.ice_servers,
+                        pending.peer_view_only,
+                        ctx,
+                        &consent.registered_ice_servers,
+                        pin,
+                        status,
+                        out_tx,
+                        event_tx.clone(),
+                        active,
+                        current_session_id,
+                        pending_auth,
+                    )
+                    .await;
+                }
+                crate::consent::ConsentAnswer::Declined => {
+                    tracing::info!(%session_id, "consent declined by the PC user");
+                    let _ = out_tx.send(SignalMessage::Bye {
+                        session_id,
+                        reason: Some(proto::signal::ByeReason::ConsentDeclined),
+                    });
+                }
+                crate::consent::ConsentAnswer::TimedOut => {
+                    tracing::info!(%session_id, "consent timed out");
+                    let _ = out_tx.send(SignalMessage::Bye {
+                        session_id,
+                        reason: Some(proto::signal::ByeReason::ConsentTimeout),
+                    });
+                }
             }
         }
         SessionEvent::DataChannelClosed { label, tag } => {

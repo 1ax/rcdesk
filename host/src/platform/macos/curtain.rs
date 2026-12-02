@@ -512,7 +512,7 @@ fn locked_from_flag(flag: Option<bool>) -> bool {
     flag.unwrap_or(false)
 }
 
-fn screen_is_locked() -> bool {
+pub(crate) fn screen_is_locked() -> bool {
     let Some(dict) = CGSessionCopyCurrentDictionary() else {
         return false;
     };
