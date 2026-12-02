@@ -327,6 +327,7 @@ async fn run_connection(
                 ice,
                 db,
                 device_limiter,
+                account_deps.ad.is_some(),
                 info.ip,
                 version,
                 liveness,
@@ -362,6 +363,7 @@ async fn run_host(
     ice: &IceConfig,
     db: &Db,
     device_limiter: &IpLimiter,
+    ad_mode: bool,
     ip: IpAddr,
     version: String,
     liveness: Liveness,
@@ -485,6 +487,16 @@ async fn run_host(
             // socket being displaced) doesn't tear it down, so the client is
             // not told `Bye` -- it keeps talking to the host directly.
             tracing::info!(%session_id, "session left to p2p after signaling loss");
+        }
+    }
+    // AD-режим (D94): список ПК общий -- устройство (новое или вернувшееся)
+    // привязывается ко всем доменным владельцам; их онлайн-соединения узнают
+    // о нём тем же `Devices`, что и о смене присутствия.
+    if ad_mode {
+        match db.link_device_to_ad_owners(&host_id, ice::now_unix() as i64) {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(host_id = %host_id, linked = n, "device linked to ad owners"),
+            Err(err) => tracing::error!(?err, "failed to link device to ad owners"),
         }
     }
     notify_device_owners(db, registry, &host_id);
@@ -998,6 +1010,70 @@ impl AccountDeps<'_> {
     }
 }
 
+/// Сообщения, выключенные в AD-режиме (D94): владельцем становятся только
+/// входом доменной учёткой, привязка по PIN, passkey, почта с паролем и
+/// ручные/роутерные устройства не нужны. Все пути ленивого создания владельца
+/// (`ensure_owner`, `ensure_owner_quiet`) достижимы только из этих сообщений.
+fn disabled_in_domain_mode(msg: &SignalMessage) -> bool {
+    matches!(
+        msg,
+        SignalMessage::Join { .. }
+            | SignalMessage::PasskeyRegisterStart
+            | SignalMessage::PasskeyRegisterFinish { .. }
+            | SignalMessage::PasskeyLoginStart
+            | SignalMessage::PasskeyLoginFinish { .. }
+            | SignalMessage::EmailCodeRequest { .. }
+            | SignalMessage::EmailCodeConfirm { .. }
+            | SignalMessage::PasswordLogin { .. }
+            | SignalMessage::EmailChange { .. }
+            | SignalMessage::AddManualDevice { .. }
+            | SignalMessage::AddRouterWaker { .. }
+    )
+}
+
+/// `ForgetDevice` в AD-режиме: общий список, поэтому устройство удаляется у
+/// всех (само устройство и все привязки), и только если хост не в сети --
+/// иначе он тут же вернулся бы. Всем онлайн-владельцам уходит `Devices`.
+fn forget_device_for_all(db: &Db, registry: &Registry, owner_id: &str, device_id: &str, tx: &Tx) {
+    let linked = match db.devices_for_owner(owner_id) {
+        Ok(devices) => devices.iter().any(|d| d.device_id == device_id),
+        Err(err) => {
+            tracing::error!(?err, "failed to check device ownership");
+            send_error(tx, "internal error");
+            return;
+        }
+    };
+    if !linked {
+        send_error(tx, "device not linked");
+        return;
+    }
+    if registry.host_presence(device_id).is_some() {
+        send_error(tx, "device is online");
+        return;
+    }
+    let owners = match db.owners_of_device(device_id) {
+        Ok(owners) => owners,
+        Err(err) => {
+            tracing::error!(?err, "failed to load device owners");
+            send_error(tx, "internal error");
+            return;
+        }
+    };
+    match db.delete_device(device_id) {
+        Ok(true) => {
+            tracing::info!(%device_id, owners = owners.len(), "device forgotten for all ad owners");
+            for owner in owners {
+                notify_owner(db, registry, &owner);
+            }
+        }
+        Ok(false) => send_error(tx, "device not linked"),
+        Err(err) => {
+            tracing::error!(?err, "failed to delete device");
+            send_error(tx, "internal error");
+        }
+    }
+}
+
 /// Сколько ждём отправки письма с кодом.
 const MAIL_SEND_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -1041,6 +1117,14 @@ fn insert_session_logged(
         ice::now_unix() as i64,
     ) {
         tracing::error!(?err, "failed to insert session log row");
+        return;
+    }
+    // AD-режим (D94): кто именно подключился -- в лог (в журнале это
+    // `sessions.actor`, снимок на этот момент).
+    if let Some(owner_id) = owner_id {
+        if let Ok(Some(actor)) = db.ad_actor(owner_id) {
+            tracing::info!(%actor, device_id = %host_id, "ad session started");
+        }
     }
 }
 
@@ -1685,6 +1769,8 @@ async fn handle_ad_login(
             now,
         )
         .and_then(|(owner_id, _created)| {
+            // Список ПК общий: привязка ко всем хостам, которых ещё нет.
+            db.link_all_devices_to_owner(&owner_id, now)?;
             let token = switch_to_account(db, session, &owner_id, user_agent, now)?;
             Ok((owner_id, token))
         });
@@ -1867,6 +1953,10 @@ async fn run_client(
                 message: "too many messages".to_string(),
             });
             break;
+        }
+        if account_deps.ad.is_some() && disabled_in_domain_mode(&msg) {
+            send_error(&tx, "disabled in domain mode");
+            continue;
         }
 
         match msg {
@@ -2160,6 +2250,12 @@ async fn run_client(
                     &password,
                 )
                 .await;
+                // Токен повторно входящего владельца мог быть отозван, а его
+                // соединение снято с наблюдения (`ad_recheck`): подписываем
+                // заново безусловно, даже если `owner_id` тот же.
+                let owner_now = session.as_ref().map(|s| s.owner_id.clone());
+                registry.watch_owner(&tx, owner_now.as_deref());
+                watched_owner = owner_now;
             }
             SignalMessage::EmailChange {
                 email,
@@ -2629,6 +2725,10 @@ async fn run_client(
                 let Some(owner_id) = require_owner(db, &mut session, &tx) else {
                     continue;
                 };
+                if account_deps.ad.is_some() {
+                    forget_device_for_all(db, registry, &owner_id, &device_id, &tx);
+                    continue;
+                }
 
                 match db.delete_wake_device(&owner_id, &device_id) {
                     Ok(true) => {
@@ -3241,5 +3341,212 @@ mod tests {
             "{reply:?}"
         );
         assert!(h.login_limiter.check(h.ip), "без AD токен не тратится");
+    }
+    // --- AD-1b: общий список, выключенные сообщения, ForgetDevice для всех ---
+
+    #[tokio::test]
+    async fn ad_login_links_every_existing_host_and_a_relogin_does_not_duplicate() {
+        let fake = FakeDirectory::new(ivan("g1", "ivan", None));
+        let directory: SharedDirectory = fake.clone();
+        let mut h = AdHarness::new();
+        h.login_limiter = IpLimiter::new(10, Duration::from_secs(3600));
+        h.db.insert_device("d1", "h", "PC1", 5).expect("d1");
+        h.db.insert_device("d2", "h", "PC2", 6).expect("d2");
+
+        let first = h.login(Some(&directory), "ivan", "pw").await;
+        let SignalMessage::Authenticated { devices, .. } = first else {
+            panic!("expected Authenticated, got {first:?}");
+        };
+        let ids: Vec<_> = devices.iter().map(|d| d.device_id.as_str()).collect();
+        assert_eq!(ids, ["d1", "d2"]);
+        let owner = h.session.as_ref().expect("session").owner_id.clone();
+        // Личный алиас живёт на привязке и не затирается повторным входом.
+        h.db.set_alias(&owner, "d1", Some("Бухгалтерия"))
+            .expect("alias");
+
+        h.session = None;
+        let again = h.login(Some(&directory), "ivan", "pw").await;
+        let SignalMessage::Authenticated { devices, .. } = again else {
+            panic!("expected Authenticated, got {again:?}");
+        };
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[0].alias.as_deref(), Some("Бухгалтерия"));
+        assert_eq!(h.db.devices_for_owner(&owner).expect("devices").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn ad_login_of_another_user_on_the_same_connection_keeps_the_first_owner() {
+        let fake = FakeDirectory::new(ivan("g1", "ivan", None));
+        let directory: SharedDirectory = fake.clone();
+        let mut h = AdHarness::new();
+        h.login_limiter = IpLimiter::new(10, Duration::from_secs(3600));
+        h.login(Some(&directory), "ivan", "pw").await;
+        let first_owner = h.session.as_ref().expect("session").owner_id.clone();
+
+        *fake.result.lock().expect("fake") = ivan("g2", "petr", None);
+        h.login(Some(&directory), "petr", "pw").await;
+
+        let second_owner = h.session.as_ref().expect("session").owner_id.clone();
+        assert_ne!(first_owner, second_owner);
+        assert!(
+            h.db.ad_user("g1").expect("row").is_some(),
+            "учётка первого не слита и не удалена"
+        );
+        let rows = h.db.admin_owner_rows().expect("owners");
+        assert_eq!(rows.len(), 2);
+    }
+
+    #[test]
+    fn disabled_in_domain_mode_covers_exactly_the_owner_creating_messages() {
+        use proto::signal::EmailCodePurpose;
+        let disabled = [
+            SignalMessage::Join { pin: "1".into() },
+            SignalMessage::PasskeyRegisterStart,
+            SignalMessage::PasskeyRegisterFinish {
+                credential: "{}".into(),
+            },
+            SignalMessage::PasskeyLoginStart,
+            SignalMessage::PasskeyLoginFinish {
+                credential: "{}".into(),
+            },
+            SignalMessage::EmailCodeRequest {
+                email: "a@b.c".into(),
+            },
+            SignalMessage::EmailCodeConfirm {
+                email: "a@b.c".into(),
+                code: "1".into(),
+                password: "p".into(),
+                purpose: Some(EmailCodePurpose::Register),
+            },
+            SignalMessage::PasswordLogin {
+                email: "a@b.c".into(),
+                password: "p".into(),
+            },
+            SignalMessage::EmailChange {
+                email: "a@b.c".into(),
+                code: "1".into(),
+                password: "p".into(),
+            },
+            SignalMessage::AddManualDevice {
+                name: "n".into(),
+                mac: "m".into(),
+                network: "10.0.0.0".into(),
+                prefix: 24,
+            },
+            SignalMessage::AddRouterWaker {
+                name: "n".into(),
+                network: "10.0.0.0".into(),
+                prefix: 24,
+            },
+        ];
+        for msg in &disabled {
+            assert!(disabled_in_domain_mode(msg), "{msg:?}");
+        }
+        let allowed = [
+            SignalMessage::ClientAuth { token: None },
+            SignalMessage::ListDevices,
+            SignalMessage::AdLogin {
+                login: "a".into(),
+                password: "p".into(),
+            },
+            SignalMessage::SignOut,
+            SignalMessage::ConnectDevice {
+                device_id: "d".into(),
+            },
+            SignalMessage::ForgetDevice {
+                device_id: "d".into(),
+            },
+        ];
+        for msg in &allowed {
+            assert!(!disabled_in_domain_mode(msg), "{msg:?}");
+        }
+    }
+
+    /// Хост в реестре; приёмник возвращается, чтобы канал оставался живым.
+    fn host_online(
+        registry: &Registry,
+        host_id: &str,
+    ) -> (Tx, tokio::sync::mpsc::Receiver<SignalMessage>) {
+        let (host_tx, host_rx, _kill) = Tx::channel();
+        registry.register_host(
+            host_id.to_string(),
+            "PC".into(),
+            host_tx.clone(),
+            None,
+            false,
+        );
+        (host_tx, host_rx)
+    }
+
+    #[test]
+    fn forget_device_for_all_removes_an_offline_host_for_every_owner() {
+        let db = Db::in_memory().expect("db");
+        let registry = Registry::new();
+        db.insert_device("d1", "h", "PC1", 1).expect("device");
+        db.ad_login_owner("g1", "ivan", None, "o1", 1).expect("o1");
+        db.ad_login_owner("g2", "petr", None, "o2", 1).expect("o2");
+        db.link_all_devices_to_owner("o1", 2).expect("link");
+        db.link_all_devices_to_owner("o2", 2).expect("link");
+        let (tx1, mut rx1, _k1) = Tx::channel();
+        let (tx2, mut rx2, _k2) = Tx::channel();
+        registry.watch_owner(&tx1, Some("o1"));
+        registry.watch_owner(&tx2, Some("o2"));
+
+        forget_device_for_all(&db, &registry, "o1", "d1", &tx1);
+
+        assert!(db.device("d1").expect("lookup").is_none());
+        assert!(db.devices_for_owner("o1").expect("devices").is_empty());
+        assert!(db.devices_for_owner("o2").expect("devices").is_empty());
+        for rx in [&mut rx1, &mut rx2] {
+            let Ok(SignalMessage::Devices { devices }) = rx.try_recv() else {
+                panic!("expected Devices");
+            };
+            assert!(devices.is_empty());
+        }
+    }
+
+    #[test]
+    fn forget_device_for_all_refuses_an_online_host_and_a_foreign_one() {
+        let db = Db::in_memory().expect("db");
+        let registry = Registry::new();
+        db.insert_device("d1", "h", "PC1", 1).expect("device");
+        db.insert_owner("o1", 1).expect("o1");
+        db.insert_owner("o2", 1).expect("o2");
+        db.link_device("o1", "d1", 2).expect("link");
+        let (tx, mut rx, _kill) = Tx::channel();
+        let _host = host_online(&registry, "d1");
+
+        forget_device_for_all(&db, &registry, "o1", "d1", &tx);
+        assert!(
+            matches!(rx.try_recv(), Ok(SignalMessage::Error { message }) if message == "device is online")
+        );
+        assert!(db.device("d1").expect("lookup").is_some());
+        assert_eq!(db.devices_for_owner("o1").expect("devices").len(), 1);
+
+        // Не привязанное к владельцу устройство не удалить.
+        forget_device_for_all(&db, &registry, "o2", "d1", &tx);
+        assert!(
+            matches!(rx.try_recv(), Ok(SignalMessage::Error { message }) if message == "device not linked")
+        );
+        assert!(db.device("d1").expect("lookup").is_some());
+    }
+
+    #[test]
+    fn insert_session_logged_writes_actor_only_for_ad_owners() {
+        let db = Db::in_memory().expect("db");
+        db.ad_login_owner("g1", "ivan", Some("Иван"), "o-ad", 1)
+            .expect("ad owner");
+        db.insert_owner("o-plain", 1).expect("plain owner");
+
+        insert_session_logged(&db, "s1", "d1", Some("o-ad"), "device", "UA");
+        insert_session_logged(&db, "s2", "d1", Some("o-plain"), "pin", "UA");
+        insert_session_logged(&db, "s3", "d1", None, "pin", "UA");
+
+        assert_eq!(
+            db.session_actor("s1").expect("s1"),
+            Some(Some("ivan (Иван)".to_string()))
+        );
+        assert_eq!(db.session_actor("s2").expect("s2"), Some(None));
+        assert_eq!(db.session_actor("s3").expect("s3"), Some(None));
     }
 }

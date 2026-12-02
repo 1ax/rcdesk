@@ -5346,3 +5346,315 @@ async fn pin_join_carries_flag_only_for_an_existing_link() {
         other => panic!("expected peer_joined, got {other:?}"),
     }
 }
+
+// --- AD-1b (D94): закрытый контур техподдержки ---
+
+use rcdesk_server::ad::{AdCheckFuture, AdError, AdFuture, AdUser, Directory};
+
+/// Каталог-заглушка: `ivan` и `petr` -- допущенные доменные учётки.
+struct StubDirectory;
+
+impl Directory for StubDirectory {
+    fn authenticate<'a>(&'a self, login: &'a str, _password: &'a str) -> AdFuture<'a> {
+        let result = match login {
+            "ivan" => Ok(AdUser {
+                guid: "g1".to_string(),
+                sam: "ivan".to_string(),
+                display_name: Some("Иван".to_string()),
+            }),
+            "petr" => Ok(AdUser {
+                guid: "g2".to_string(),
+                sam: "petr".to_string(),
+                display_name: None,
+            }),
+            _ => Err(AdError::Rejected),
+        };
+        Box::pin(async move { result })
+    }
+
+    fn still_allowed<'a>(&'a self, _guid: &'a str) -> AdCheckFuture<'a> {
+        Box::pin(async { Ok(true) })
+    }
+}
+
+/// Сервер в AD-режиме (каталог-заглушка) и доступ к его БД.
+async fn spawn_ad_server() -> (String, Db) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind ephemeral port");
+    let addr = listener.local_addr().expect("local addr");
+    let registry = Registry::new();
+    let db = Db::in_memory().expect("open in-memory db");
+    let db_handle = db.clone();
+    let webauthn = rcdesk_server::passkeys::build_webauthn("localhost", "http://localhost:5173")
+        .expect("build webauthn");
+    let directory: rcdesk_server::ad::SharedDirectory = std::sync::Arc::new(StubDirectory);
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            rcdesk_server::app::app_with_directory(
+                registry,
+                IceConfig::from_env(),
+                db,
+                webauthn,
+                std::sync::Arc::new(rcdesk_server::mail::DisabledMailer),
+                Vec::new(),
+                Some(directory),
+            )
+            .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .expect("serve");
+    });
+    (format!("ws://{addr}/ws"), db_handle)
+}
+
+/// Вход доменной учёткой; возвращает токен и список устройств из `Authenticated`.
+async fn ad_login(ws: &mut WsStream, login: &str) -> (String, Vec<proto::signal::DeviceEntry>) {
+    send(
+        ws,
+        &SignalMessage::AdLogin {
+            login: login.to_string(),
+            password: "pw".to_string(),
+        },
+    )
+    .await;
+    match recv(ws).await {
+        SignalMessage::Authenticated {
+            token: Some(token),
+            devices,
+            ad_login: true,
+            ..
+        } => (token, devices),
+        other => panic!("expected authenticated via ad, got {other:?}"),
+    }
+}
+
+async fn ad_client(url: &str, login: &str) -> (WsStream, String, Vec<proto::signal::DeviceEntry>) {
+    let mut ws = connect(url).await;
+    hello(&mut ws, Role::Client).await;
+    let (token, devices) = ad_login(&mut ws, login).await;
+    (ws, token, devices)
+}
+
+/// Регистрирует новый хост; возвращает соединение и `host_id`.
+async fn register_host_id(url: &str) -> (WsStream, String) {
+    let mut host = connect(url).await;
+    hello(&mut host, Role::Host).await;
+    send(
+        &mut host,
+        &SignalMessage::HostRegister {
+            name: "PC".to_string(),
+            device: None,
+            session_id: None,
+            pin_rotation: false,
+            ifaces: Vec::new(),
+            os: None,
+        },
+    )
+    .await;
+    match recv(&mut host).await {
+        SignalMessage::Registered { host_id, .. } => (host, host_id),
+        other => panic!("expected registered, got {other:?}"),
+    }
+}
+
+async fn expect_devices(ws: &mut WsStream) -> Vec<proto::signal::DeviceEntry> {
+    match recv(ws).await {
+        SignalMessage::Devices { devices } => devices,
+        other => panic!("expected devices, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn ad_server_shares_hosts_with_every_ad_owner_and_pushes_new_ones() {
+    let (url, db) = spawn_ad_server().await;
+    let (_early_host, early_id) = register_host_id(&url).await;
+
+    // Хост был до входа: первый вход привязывает его.
+    let (mut ivan, _, ivan_devices) = ad_client(&url, "ivan").await;
+    assert_eq!(ivan_devices.len(), 1);
+    assert_eq!(ivan_devices[0].device_id, early_id);
+    assert!(ivan_devices[0].online);
+    let (mut petr, _, petr_devices) = ad_client(&url, "petr").await;
+    assert_eq!(petr_devices.len(), 1);
+
+    // Новый хост: оба онлайн-владельца получают обновлённый `Devices`.
+    let (_late_host, late_id) = register_host_id(&url).await;
+    for ws in [&mut ivan, &mut petr] {
+        let devices = expect_devices(ws).await;
+        let ids: Vec<_> = devices.iter().map(|d| d.device_id.as_str()).collect();
+        assert!(ids.contains(&early_id.as_str()) && ids.contains(&late_id.as_str()));
+        assert_eq!(devices.len(), 2);
+    }
+
+    // Повторный вход не плодит привязки.
+    drop(petr);
+    let (_petr_again, _, again) = ad_client(&url, "petr").await;
+    assert_eq!(again.len(), 2);
+    let owners = db.admin_owner_rows().expect("owners");
+    assert_eq!(owners.len(), 2, "ровно два владельца-учётки");
+    for owner in owners {
+        assert_eq!(
+            db.devices_for_owner(&owner.owner_id)
+                .expect("devices")
+                .len(),
+            2
+        );
+    }
+}
+
+#[tokio::test]
+async fn host_registered_without_ad_mode_is_not_linked_to_anyone() {
+    let (url, db) = spawn_server_with_db().await;
+    let mut owner = connect(&url).await;
+    hello(&mut owner, Role::Client).await;
+    client_auth_owner(&mut owner, None).await;
+
+    let (_host, host_id) = register_host_id(&url).await;
+
+    let owners = db.admin_owner_rows().expect("owners");
+    assert_eq!(owners.len(), 1);
+    assert!(db
+        .devices_for_owner(&owners[0].owner_id)
+        .expect("devices")
+        .is_empty());
+    assert!(db.owners_of_device(&host_id).expect("owners").is_empty());
+}
+
+#[tokio::test]
+async fn ad_owner_connects_to_any_host_and_the_session_log_names_the_actor() {
+    let (url, db) = spawn_ad_server().await;
+    let (mut host, host_id) = register_host_id(&url).await;
+    let (mut ivan, _, _) = ad_client(&url, "ivan").await;
+
+    send(
+        &mut ivan,
+        &SignalMessage::ConnectDevice {
+            device_id: host_id.clone(),
+        },
+    )
+    .await;
+    let session_id = match recv(&mut ivan).await {
+        SignalMessage::Joined {
+            session_id,
+            device_id,
+            ..
+        } => {
+            assert_eq!(device_id, Some(host_id));
+            session_id
+        }
+        other => panic!("expected joined, got {other:?}"),
+    };
+    match recv(&mut host).await {
+        SignalMessage::PeerJoined { .. } => {}
+        other => panic!("expected peer_joined, got {other:?}"),
+    }
+    assert_eq!(
+        db.session_actor(&session_id).expect("actor"),
+        Some(Some("ivan (Иван)".to_string()))
+    );
+}
+
+#[tokio::test]
+async fn forget_device_in_ad_mode_refuses_online_and_removes_offline_for_everyone() {
+    let (url, db) = spawn_ad_server().await;
+    let (host, host_id) = register_host_id(&url).await;
+    let (mut ivan, _, _) = ad_client(&url, "ivan").await;
+    let (mut petr, _, _) = ad_client(&url, "petr").await;
+
+    send(
+        &mut ivan,
+        &SignalMessage::ForgetDevice {
+            device_id: host_id.clone(),
+        },
+    )
+    .await;
+    expect_error(&mut ivan, "device is online").await;
+    assert!(db.device(&host_id).expect("device").is_some());
+
+    // Хост ушёл: оба получают `Devices` с online = false.
+    drop(host);
+    for ws in [&mut ivan, &mut petr] {
+        let devices = expect_devices(ws).await;
+        assert_eq!(devices.len(), 1);
+        assert!(!devices[0].online);
+    }
+    send(
+        &mut ivan,
+        &SignalMessage::ForgetDevice {
+            device_id: host_id.clone(),
+        },
+    )
+    .await;
+    for ws in [&mut ivan, &mut petr] {
+        assert!(expect_devices(ws).await.is_empty());
+    }
+    assert!(db.device(&host_id).expect("device").is_none());
+    for owner in db.admin_owner_rows().expect("owners") {
+        assert!(db
+            .devices_for_owner(&owner.owner_id)
+            .expect("devices")
+            .is_empty());
+    }
+}
+
+#[tokio::test]
+async fn ad_mode_disables_every_owner_creating_message_and_creates_no_owner() {
+    let (url, db) = spawn_ad_server().await;
+    let (_host, pin) = register_plain_host(&url).await;
+    let mut anon = connect(&url).await;
+    hello(&mut anon, Role::Client).await;
+    client_auth(&mut anon, None).await;
+
+    let messages = [
+        SignalMessage::Join { pin },
+        SignalMessage::PasskeyRegisterStart,
+        SignalMessage::PasskeyRegisterFinish {
+            credential: "{}".to_string(),
+        },
+        SignalMessage::PasskeyLoginStart,
+        SignalMessage::PasskeyLoginFinish {
+            credential: "{}".to_string(),
+        },
+        SignalMessage::EmailCodeRequest {
+            email: "a@b.co".to_string(),
+        },
+        SignalMessage::EmailCodeConfirm {
+            email: "a@b.co".to_string(),
+            code: "123456".to_string(),
+            password: "long-enough-pass-1".to_string(),
+            purpose: None,
+        },
+        SignalMessage::PasswordLogin {
+            email: "a@b.co".to_string(),
+            password: "long-enough-pass-1".to_string(),
+        },
+        SignalMessage::EmailChange {
+            email: "a@b.co".to_string(),
+            code: "123456".to_string(),
+            password: "long-enough-pass-1".to_string(),
+        },
+        SignalMessage::AddManualDevice {
+            name: "Probe".to_string(),
+            mac: "aa:bb:cc:dd:ee:ff".to_string(),
+            network: "10.0.0.0".to_string(),
+            prefix: 24,
+        },
+        SignalMessage::AddRouterWaker {
+            name: "Probe".to_string(),
+            network: "10.0.0.0".to_string(),
+            prefix: 24,
+        },
+    ];
+    for msg in &messages {
+        send(&mut anon, msg).await;
+        expect_error(&mut anon, "disabled in domain mode").await;
+    }
+    assert!(db.admin_owner_rows().expect("owners").is_empty());
+
+    // Анонимное чтение -- как раньше: пусто.
+    send(&mut anon, &SignalMessage::ListDevices).await;
+    assert!(expect_devices(&mut anon).await.is_empty());
+    assert!(db.admin_owner_rows().expect("owners").is_empty());
+}

@@ -100,6 +100,18 @@ pub struct SessionRow {
     pub relay: bool,
 }
 
+/// SQL-выражение подписи доменной учётки для журнала: `sam (Имя)` или `sam`.
+const AD_ACTOR_SQL: &str = "CASE WHEN display_name IS NULL OR display_name = '' THEN sam
+                                ELSE sam || ' (' || display_name || ')' END";
+
+/// Доменная учётка с живыми токенами для фоновой перепроверки (слайс AD).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdUserRow {
+    pub guid: String,
+    pub owner_id: String,
+    pub sam: String,
+}
+
 fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRow> {
     Ok(SessionRow {
         session_id: row.get(0)?,
@@ -329,7 +341,10 @@ impl Db {
     }
 
     /// Открывает запись журнала сеансов. `via` — `'pin'` или `'device'`.
-    /// Повторная вставка того же `session_id` игнорируется.
+    /// Повторная вставка того же `session_id` игнорируется. `actor` (слайс AD,
+    /// D94) -- снимок `sam (Имя)` доменной учётки владельца на этот момент
+    /// (одним оператором, из `ad_users`); у не-AD владельца и без владельца --
+    /// `NULL`.
     pub fn insert_session(
         &self,
         session_id: &str,
@@ -341,12 +356,27 @@ impl Db {
     ) -> anyhow::Result<()> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         conn.execute(
-            "INSERT OR IGNORE INTO sessions
-                (session_id, device_id, owner_id, via, client_ua, started_at, last_seen_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            &format!(
+                "INSERT OR IGNORE INTO sessions
+                    (session_id, device_id, owner_id, via, client_ua, started_at, last_seen_at, actor)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6,
+                         (SELECT {AD_ACTOR_SQL} FROM ad_users WHERE owner_id = ?3))"
+            ),
             (session_id, device_id, owner_id, via, client_ua, now),
         )?;
         Ok(())
+    }
+
+    /// `sessions.actor` записи: `None` -- записи нет, `Some(None)` -- `NULL`.
+    pub fn session_actor(&self, session_id: &str) -> anyhow::Result<Option<Option<String>>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        Ok(conn
+            .query_row(
+                "SELECT actor FROM sessions WHERE session_id = ?1",
+                [session_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?)
     }
 
     /// Запись журнала сеансов по `session_id`.
@@ -599,6 +629,93 @@ impl Db {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?)
+    }
+
+    /// AD-режим: привязывает владельца ко всем устройствам (`devices`), к
+    /// которым он ещё не привязан. Один оператор (атомарно), идемпотентно.
+    /// Возвращает число новых привязок.
+    pub fn link_all_devices_to_owner(&self, owner_id: &str, now: i64) -> anyhow::Result<usize> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        Ok(conn.execute(
+            "INSERT OR IGNORE INTO ownership (owner_id, device_id, alias, added_at)
+             SELECT ?1, device_id, NULL, ?2 FROM devices",
+            (owner_id, now),
+        )?)
+    }
+
+    /// AD-режим: привязывает устройство ко всем доменным владельцам
+    /// (`ad_users`), у кого его ещё нет. Один оператор, идемпотентно.
+    /// Возвращает число новых привязок.
+    pub fn link_device_to_ad_owners(&self, device_id: &str, now: i64) -> anyhow::Result<usize> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        Ok(conn.execute(
+            "INSERT OR IGNORE INTO ownership (owner_id, device_id, alias, added_at)
+             SELECT owner_id, ?1, NULL, ?2 FROM ad_users",
+            (device_id, now),
+        )?)
+    }
+
+    /// Удаляет устройство целиком: строку `devices` и каскадом все привязки
+    /// и сетевые карты. Возвращает `false`, если устройства не было.
+    pub fn delete_device(&self, device_id: &str) -> anyhow::Result<bool> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let changed = conn.execute("DELETE FROM devices WHERE device_id = ?1", [device_id])?;
+        Ok(changed > 0)
+    }
+
+    /// Подпись доменной учётки владельца для журнала (`sam (Имя)` / `sam`);
+    /// `None` -- владелец не из AD.
+    pub fn ad_actor(&self, owner_id: &str) -> anyhow::Result<Option<String>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        Ok(conn
+            .query_row(
+                &format!("SELECT {AD_ACTOR_SQL} FROM ad_users WHERE owner_id = ?1"),
+                [owner_id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Доменные учётки, у которых есть хотя бы один токен браузера
+    /// (кандидаты фоновой перепроверки).
+    pub fn ad_users_with_tokens(&self) -> anyhow::Result<Vec<AdUserRow>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT guid, owner_id, sam FROM ad_users
+             WHERE EXISTS (SELECT 1 FROM owner_tokens WHERE owner_tokens.owner_id = ad_users.owner_id)
+             ORDER BY guid",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(AdUserRow {
+                    guid: row.get(0)?,
+                    owner_id: row.get(1)?,
+                    sam: row.get(2)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Отмечает успешную перепроверку доменной учётки. `false` -- строки нет.
+    pub fn set_ad_check(&self, guid: &str, now: i64) -> anyhow::Result<bool> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let changed = conn.execute(
+            "UPDATE ad_users SET last_check_at = ?2 WHERE guid = ?1",
+            (guid, now),
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// `last_check_at` доменной учётки.
+    #[cfg(test)]
+    pub(crate) fn ad_last_check(&self, guid: &str) -> anyhow::Result<Option<i64>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        Ok(conn.query_row(
+            "SELECT last_check_at FROM ad_users WHERE guid = ?1",
+            [guid],
+            |row| row.get(0),
+        )?)
     }
 
     /// Добавляет владельцу токен браузера; `created_at = last_used_at = now`.
@@ -961,7 +1078,8 @@ impl Db {
     /// переезжают к `to` (токен роутера сохраняется), затем строка `from`
     /// удаляется целиком (его токены уходят каскадом).
     /// Одна транзакция. Ничего не делает и возвращает `false`, если
-    /// `from == to` или у `from` есть passkey (он сам аккаунт).
+    /// `from == to` или у `from` есть passkey, почтовый аккаунт или доменная
+    /// учётка (`ad_users`): он сам аккаунт.
     pub fn merge_anonymous_owner(&self, from: &str, to: &str) -> anyhow::Result<bool> {
         if from == to {
             return Ok(false);
@@ -970,7 +1088,8 @@ impl Db {
         let tx = conn.transaction()?;
         let has_passkey: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM passkeys WHERE owner_id = ?1)
-                 OR EXISTS(SELECT 1 FROM accounts WHERE owner_id = ?1)",
+                 OR EXISTS(SELECT 1 FROM accounts WHERE owner_id = ?1)
+                 OR EXISTS(SELECT 1 FROM ad_users WHERE owner_id = ?1)",
             [from],
             |row| row.get(0),
         )?;
@@ -1000,8 +1119,8 @@ impl Db {
     }
 
     /// Удаляет пустых анонимных владельцев (долг D53): без привязанных
-    /// устройств (`ownership`), без passkey и без учётной записи
-    /// (`accounts`) и с последней активностью
+    /// устройств (`ownership`), без passkey, без учётной записи
+    /// (`accounts`) и без доменной учётки (`ad_users`, слайс AD) и с последней активностью
     /// (`MAX(owner_tokens.last_used_at)`, а без токенов -- `owners.created_at`)
     /// старше `now - max_idle_secs`. Владелец с `webauthn_user_id`, но без
     /// passkey -- тоже кандидат (регистрация не завершена). Токены уходят
@@ -1016,6 +1135,7 @@ impl Db {
                AND NOT EXISTS (SELECT 1 FROM passkeys WHERE passkeys.owner_id = owners.owner_id)
                AND NOT EXISTS (SELECT 1 FROM accounts WHERE accounts.owner_id = owners.owner_id)
                AND NOT EXISTS (SELECT 1 FROM wake_devices WHERE wake_devices.owner_id = owners.owner_id)
+               AND NOT EXISTS (SELECT 1 FROM ad_users WHERE ad_users.owner_id = owners.owner_id)
                AND COALESCE(
                        (SELECT MAX(last_used_at) FROM owner_tokens
                         WHERE owner_tokens.owner_id = owners.owner_id),
@@ -1450,7 +1570,8 @@ const SCHEMA_V10: &str = "CREATE TABLE IF NOT EXISTS devices (
             end_reason     TEXT,
             bytes_sent     INTEGER NOT NULL DEFAULT 0,
             bytes_received INTEGER NOT NULL DEFAULT 0,
-            relay          INTEGER NOT NULL DEFAULT 0
+            relay          INTEGER NOT NULL DEFAULT 0,
+            actor          TEXT
          );
          CREATE INDEX IF NOT EXISTS sessions_started_at ON sessions(started_at);
          CREATE INDEX IF NOT EXISTS sessions_owner_id ON sessions(owner_id);
@@ -1541,11 +1662,13 @@ fn migrate(conn: &Connection) -> anyhow::Result<()> {
 
 /// v9 -> v10 (слайс AD, D94): `ad_users` -- доменные учётки техподдержки,
 /// ключ `objectGUID` (переименование учётки в AD владельца не меняет).
+/// Там же `sessions.actor` -- снимок `sam (Имя)` доменной учётки в журнале.
 /// Одна транзакция.
 fn migrate_v9_to_v10(conn: &Connection) -> anyhow::Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS ad_users (
+        "ALTER TABLE sessions ADD COLUMN actor TEXT;
+         CREATE TABLE IF NOT EXISTS ad_users (
             guid          TEXT PRIMARY KEY,
             owner_id      TEXT NOT NULL REFERENCES owners(owner_id) ON DELETE CASCADE,
             sam           TEXT NOT NULL,
@@ -2365,6 +2488,7 @@ mod tests {
                 owner_id TEXT NOT NULL, device_id TEXT NOT NULL,
                 alias TEXT, added_at INTEGER NOT NULL,
                 PRIMARY KEY (owner_id, device_id));
+             CREATE TABLE sessions (session_id TEXT PRIMARY KEY);
              PRAGMA user_version = 5;",
         )
         .expect("build v5 database");
@@ -2411,6 +2535,7 @@ mod tests {
                 owner_id TEXT NOT NULL, device_id TEXT NOT NULL,
                 alias TEXT, added_at INTEGER NOT NULL,
                 PRIMARY KEY (owner_id, device_id));
+             CREATE TABLE sessions (session_id TEXT PRIMARY KEY);
              PRAGMA user_version = 6;",
         )
         .expect("build v6 database");
@@ -2828,6 +2953,7 @@ mod tests {
                 alias TEXT, added_at INTEGER NOT NULL,
                 PRIMARY KEY (owner_id, device_id));
              INSERT INTO devices VALUES ('dev1', 'h', 'PC', 1, 1, NULL);
+             CREATE TABLE sessions (session_id TEXT PRIMARY KEY);
              PRAGMA user_version = 7;",
         )
         .expect("build v7 database");
@@ -2857,6 +2983,7 @@ mod tests {
                 alias TEXT, added_at INTEGER NOT NULL,
                 PRIMARY KEY (owner_id, device_id));
              INSERT INTO ownership VALUES ('o1', 'dev1', 'Work', 5);
+             CREATE TABLE sessions (session_id TEXT PRIMARY KEY);
              PRAGMA user_version = 8;",
         )
         .expect("build v8 database");
@@ -2885,6 +3012,7 @@ mod tests {
                 owner_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL,
                 webauthn_user_id TEXT, admin_note TEXT);
              INSERT INTO owners (owner_id, created_at) VALUES ('o1', 5);
+             CREATE TABLE sessions (session_id TEXT PRIMARY KEY);
              PRAGMA user_version = 9;",
         )
         .expect("build v9 database");
@@ -3439,5 +3567,197 @@ mod tests {
 
         let result = db.link_device("owner1", "no-such-device", 200);
         assert!(result.is_err());
+    }
+    // --- AD-1b ---
+
+    #[test]
+    fn link_all_devices_to_owner_is_idempotent_and_keeps_aliases() {
+        let db = Db::in_memory().expect("db");
+        db.insert_device("d1", "h", "PC1", 1).expect("d1");
+        db.insert_device("d2", "h", "PC2", 1).expect("d2");
+        db.insert_owner("o", 1).expect("owner");
+        db.link_device("o", "d1", 5).expect("link");
+        db.set_alias("o", "d1", Some("A")).expect("alias");
+
+        assert_eq!(db.link_all_devices_to_owner("o", 9).expect("link"), 1);
+        assert_eq!(db.link_all_devices_to_owner("o", 10).expect("again"), 0);
+
+        let devices = db.devices_for_owner("o").expect("devices");
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[0].alias.as_deref(), Some("A"));
+        assert_eq!(devices[0].added_at, 5);
+    }
+
+    #[test]
+    fn link_device_to_ad_owners_skips_plain_owners() {
+        let db = Db::in_memory().expect("db");
+        db.insert_device("d1", "h", "PC1", 1).expect("d1");
+        db.ad_login_owner("g1", "ivan", None, "ad1", 1)
+            .expect("ad1");
+        db.ad_login_owner("g2", "petr", None, "ad2", 1)
+            .expect("ad2");
+        db.insert_owner("plain", 1).expect("plain");
+
+        assert_eq!(db.link_device_to_ad_owners("d1", 7).expect("link"), 2);
+        assert_eq!(db.link_device_to_ad_owners("d1", 8).expect("again"), 0);
+
+        assert_eq!(db.devices_for_owner("ad1").expect("ad1").len(), 1);
+        assert_eq!(db.devices_for_owner("ad2").expect("ad2").len(), 1);
+        assert!(db.devices_for_owner("plain").expect("plain").is_empty());
+    }
+
+    #[test]
+    fn delete_device_cascades_to_all_links() {
+        let db = Db::in_memory().expect("db");
+        db.insert_device("d1", "h", "PC1", 1).expect("d1");
+        db.insert_owner("a", 1).expect("a");
+        db.insert_owner("b", 1).expect("b");
+        db.link_device("a", "d1", 1).expect("link");
+        db.link_device("b", "d1", 1).expect("link");
+
+        assert!(db.delete_device("d1").expect("delete"));
+        assert!(!db.delete_device("d1").expect("again"));
+        assert!(db.devices_for_owner("a").expect("a").is_empty());
+        assert!(db.owners_of_device("d1").expect("owners").is_empty());
+    }
+
+    #[test]
+    fn session_actor_is_a_snapshot_of_sam_and_name_for_ad_owners_only() {
+        let db = Db::in_memory().expect("db");
+        db.ad_login_owner("g1", "ivan", Some("Иван Петров"), "ad", 1)
+            .expect("ad");
+        db.ad_login_owner("g2", "petr", None, "ad2", 1)
+            .expect("ad2");
+        db.ad_login_owner("g3", "empty", Some(""), "ad3", 1)
+            .expect("ad3");
+        db.insert_owner("plain", 1).expect("plain");
+
+        db.insert_session("s1", "d", Some("ad"), "device", "", 10)
+            .expect("s1");
+        db.insert_session("s2", "d", Some("ad2"), "device", "", 10)
+            .expect("s2");
+        db.insert_session("s3", "d", Some("plain"), "pin", "", 10)
+            .expect("s3");
+        db.insert_session("s4", "d", None, "pin", "", 10)
+            .expect("s4");
+        db.insert_session("s5", "d", Some("ad3"), "device", "", 10)
+            .expect("s5");
+        // Снимок: переименование потом журнал не меняет.
+        db.ad_login_owner("g1", "ivan.new", Some("Другое"), "x", 20)
+            .expect("rename");
+
+        let actor = |id: &str| db.session_actor(id).expect("actor").expect("row");
+        assert_eq!(actor("s1").as_deref(), Some("ivan (Иван Петров)"));
+        assert_eq!(actor("s2").as_deref(), Some("petr"));
+        assert_eq!(actor("s3"), None);
+        assert_eq!(actor("s4"), None);
+        assert_eq!(actor("s5").as_deref(), Some("empty"));
+        assert_eq!(
+            db.ad_actor("ad").expect("label").as_deref(),
+            Some("ivan.new (Другое)")
+        );
+        assert_eq!(db.ad_actor("plain").expect("label"), None);
+    }
+
+    #[test]
+    fn migration_v9_to_v10_adds_sessions_actor_and_keeps_old_rows() {
+        let conn = Connection::open_in_memory().expect("conn");
+        conn.pragma_update(None, "foreign_keys", true).expect("fk");
+        conn.execute_batch(
+            "CREATE TABLE devices (
+                device_id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, name TEXT NOT NULL,
+                created_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL,
+                host_version TEXT, host_os TEXT
+             );
+             CREATE TABLE owners (
+                owner_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL,
+                webauthn_user_id TEXT, admin_note TEXT
+             );
+             CREATE TABLE sessions (
+                session_id TEXT PRIMARY KEY, device_id TEXT NOT NULL, owner_id TEXT,
+                via TEXT NOT NULL, client_ua TEXT NOT NULL DEFAULT '',
+                started_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL,
+                ended_at INTEGER, end_reason TEXT,
+                bytes_sent INTEGER NOT NULL DEFAULT 0,
+                bytes_received INTEGER NOT NULL DEFAULT 0,
+                relay INTEGER NOT NULL DEFAULT 0
+             );
+             INSERT INTO sessions (session_id, device_id, via, started_at, last_seen_at)
+                VALUES ('old', 'd', 'pin', 5, 5);
+             PRAGMA user_version = 9;",
+        )
+        .expect("v9 schema");
+
+        migrate(&conn).expect("migrate");
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("version");
+        assert_eq!(version, 10);
+        let actor: Option<String> = conn
+            .query_row(
+                "SELECT actor FROM sessions WHERE session_id = 'old'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("actor column");
+        assert_eq!(actor, None);
+    }
+
+    #[test]
+    fn prune_empty_owners_keeps_ad_owner_without_devices_and_with_old_tokens() {
+        let db = Db::in_memory().expect("db");
+        db.ad_login_owner("g1", "ivan", None, "ad", 10).expect("ad");
+        db.insert_token("ad", "t1", "h1", "UA", 10).expect("token");
+        db.insert_owner("plain", 10).expect("plain");
+        db.insert_token("plain", "t2", "h2", "UA", 10)
+            .expect("token");
+
+        let removed = db.prune_empty_owners(1_000_000, 1_000).expect("prune");
+
+        assert_eq!(removed, 1, "удалён только обычный владелец");
+        assert!(db.ad_user("g1").expect("row").is_some());
+        assert!(db.token_exists("t1").expect("token"));
+        assert!(!db.token_exists("t2").expect("token"));
+    }
+
+    #[test]
+    fn merge_anonymous_owner_never_swallows_an_ad_owner() {
+        let db = Db::in_memory().expect("db");
+        db.ad_login_owner("g1", "ivan", None, "ad1", 1)
+            .expect("ad1");
+        db.ad_login_owner("g2", "petr", None, "ad2", 1)
+            .expect("ad2");
+        db.insert_device("d1", "h", "PC", 1).expect("device");
+        db.link_device("ad1", "d1", 2).expect("link");
+
+        assert!(!db.merge_anonymous_owner("ad1", "ad2").expect("merge"));
+
+        assert!(db.ad_user("g1").expect("row").is_some());
+        assert_eq!(db.devices_for_owner("ad1").expect("devices").len(), 1);
+    }
+
+    #[test]
+    fn ad_users_with_tokens_lists_only_users_with_a_token() {
+        let db = Db::in_memory().expect("db");
+        db.ad_login_owner("g1", "ivan", None, "ad1", 1)
+            .expect("ad1");
+        db.ad_login_owner("g2", "petr", None, "ad2", 1)
+            .expect("ad2");
+        db.insert_token("ad2", "t", "h", "UA", 1).expect("token");
+
+        let rows = db.ad_users_with_tokens().expect("rows");
+
+        assert_eq!(
+            rows,
+            vec![AdUserRow {
+                guid: "g2".into(),
+                owner_id: "ad2".into(),
+                sam: "petr".into()
+            }]
+        );
+        assert!(db.set_ad_check("g2", 55).expect("check"));
+        assert_eq!(db.ad_last_check("g2").expect("check"), Some(55));
+        assert!(!db.set_ad_check("none", 55).expect("check"));
     }
 }

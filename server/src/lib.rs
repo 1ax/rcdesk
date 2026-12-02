@@ -1,5 +1,6 @@
 pub mod accounts;
 pub mod ad;
+pub mod ad_recheck;
 pub mod admin;
 pub mod app;
 pub mod db;

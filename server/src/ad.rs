@@ -38,9 +38,19 @@ pub enum AdError {
 /// Результат проверки одной пары «логин, пароль».
 pub type AdFuture<'a> = Pin<Box<dyn Future<Output = Result<AdUser, AdError>> + Send + 'a>>;
 
+/// Результат перепроверки учётки по `guid`: `true` -- по-прежнему включена и
+/// в группе техподдержки.
+pub type AdCheckFuture<'a> = Pin<Box<dyn Future<Output = Result<bool, AdError>> + Send + 'a>>;
+
 /// Каталог, который проверяет доменную учётку.
 pub trait Directory: Send + Sync {
     fn authenticate<'a>(&'a self, login: &'a str, password: &'a str) -> AdFuture<'a>;
+
+    /// Перепроверка уже вошедшей учётки служебным bind-ом, без пароля:
+    /// `Ok(true)` -- включена и в группе, `Ok(false)` -- нет (отключена,
+    /// убрана из группы, удалена), `Err(Unavailable)` -- каталог не ответил
+    /// (связь, таймаут, служебный bind): это не повод отзывать доступ.
+    fn still_allowed<'a>(&'a self, guid: &'a str) -> AdCheckFuture<'a>;
 }
 
 /// Каталог в состоянии сервера; `None` -- AD-режим выключен.
@@ -92,6 +102,25 @@ pub fn search_filter(login: &str, group_dn: &str) -> Option<String> {
     let by_login = login_filter(login)?;
     Some(format!(
         "(&(objectCategory=person){by_login}(!(userAccountControl:1.2.840.113556.1.4.803:=2))(memberOf:1.2.840.113556.1.4.1941:={}))",
+        ldap_escape_str(group_dn)
+    ))
+}
+
+/// Фильтр перепроверки по `objectGUID`: 32 hex-символа -> 16 байт в виде
+/// `\xx` (RFC 4515), не отключён, входит в группу (с вложенными). `None` --
+/// `guid` не 32 hex-символа.
+pub fn guid_filter(guid: &str, group_dn: &str) -> Option<String> {
+    if guid.len() != 32 || !guid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut escaped = String::with_capacity(48);
+    for pair in guid.as_bytes().chunks(2) {
+        escaped.push('\\');
+        escaped.push(char::from(pair[0].to_ascii_lowercase()));
+        escaped.push(char::from(pair[1].to_ascii_lowercase()));
+    }
+    Some(format!(
+        "(&(objectGUID={escaped})(!(userAccountControl:1.2.840.113556.1.4.803:=2))(memberOf:1.2.840.113556.1.4.1941:={}))",
         ldap_escape_str(group_dn)
     ))
 }
@@ -212,7 +241,10 @@ mod ldap {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::CertificateDer;
 
-    use super::{precheck, search_filter, AdConfig, AdError, AdFuture, AdUser, Directory};
+    use super::{
+        guid_filter, precheck, search_filter, AdCheckFuture, AdConfig, AdError, AdFuture, AdUser,
+        Directory,
+    };
 
     /// Срок установки соединения (TCP + TLS).
     const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -275,11 +307,8 @@ mod ldap {
             found
         }
 
-        async fn search_with_service_account(
-            &self,
-            ldap: &mut Ldap,
-            filter: &str,
-        ) -> Result<(String, AdUser), AdError> {
+        /// Bind служебной учёткой; любой сбой -- `Unavailable`.
+        async fn service_bind(&self, ldap: &mut Ldap) -> Result<(), AdError> {
             let bound = ldap
                 .simple_bind(&self.config.bind_dn, &self.config.bind_password)
                 .await
@@ -291,6 +320,15 @@ mod ldap {
                 tracing::warn!(rc = bound.rc, "AD: service bind rejected");
                 return Err(AdError::Unavailable);
             }
+            Ok(())
+        }
+
+        async fn search_with_service_account(
+            &self,
+            ldap: &mut Ldap,
+            filter: &str,
+        ) -> Result<(String, AdUser), AdError> {
+            self.service_bind(ldap).await?;
             let (entries, _) = ldap
                 .search(
                     &self.config.base_dn,
@@ -354,6 +392,60 @@ mod ldap {
             }
         }
 
+        /// Служебный поиск по `objectGUID` (фильтр -- `guid_filter`).
+        async fn check_guid(&self, guid: &str) -> Result<bool, AdError> {
+            let Some(filter) = guid_filter(guid, &self.config.group_dn) else {
+                // В `ad_users` такого guid быть не может: войти с ним нельзя.
+                tracing::warn!("AD: malformed objectGUID in recheck");
+                return Ok(false);
+            };
+            let mut ldap = self.connect().await?;
+            let found = self.count_with_service_account(&mut ldap, &filter).await;
+            let _ = ldap.unbind().await;
+            found.map(|count| count > 0)
+        }
+
+        async fn count_with_service_account(
+            &self,
+            ldap: &mut Ldap,
+            filter: &str,
+        ) -> Result<usize, AdError> {
+            self.service_bind(ldap).await?;
+            let (entries, _) = ldap
+                .search(&self.config.base_dn, Scope::Subtree, filter, vec!["1.1"])
+                .await
+                .and_then(|result| result.success())
+                .map_err(|err| {
+                    tracing::warn!(%err, "AD: recheck search failed");
+                    AdError::Unavailable
+                })?;
+            Ok(entries.len())
+        }
+
+        /// Тест: `objectGUID` (hex) по `sAMAccountName` без фильтров
+        /// включённости и группы -- чтобы проверить отрицательные случаи.
+        #[cfg(test)]
+        pub(crate) async fn guid_of_sam(&self, sam: &str) -> Option<String> {
+            let mut ldap = self.connect().await.ok()?;
+            self.service_bind(&mut ldap).await.ok()?;
+            let filter = format!("(&(objectCategory=person)(sAMAccountName={sam}))");
+            let (entries, _) = ldap
+                .search(
+                    &self.config.base_dn,
+                    Scope::Subtree,
+                    &filter,
+                    vec!["objectGUID"],
+                )
+                .await
+                .ok()?
+                .success()
+                .ok()?;
+            let _ = ldap.unbind().await;
+            let entry = SearchEntry::construct(entries.into_iter().next()?);
+            let bytes = entry.bin_attrs.get("objectGUID")?.first()?.clone();
+            Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+        }
+
         async fn check(&self, login: &str, password: &str) -> Result<AdUser, AdError> {
             let login = precheck(login, password)?;
             let (dn, user) = self.find_user(login).await?;
@@ -369,6 +461,18 @@ mod ldap {
                     Ok(result) => result,
                     Err(_) => {
                         tracing::warn!("AD: check timed out");
+                        Err(AdError::Unavailable)
+                    }
+                }
+            })
+        }
+
+        fn still_allowed<'a>(&'a self, guid: &'a str) -> AdCheckFuture<'a> {
+            Box::pin(async move {
+                match tokio::time::timeout(CHECK_TIMEOUT, self.check_guid(guid)).await {
+                    Ok(result) => result,
+                    Err(_) => {
+                        tracing::warn!("AD: recheck timed out");
                         Err(AdError::Unavailable)
                     }
                 }
@@ -460,6 +564,21 @@ mod tests {
     }
 
     #[test]
+    fn guid_filter_escapes_sixteen_bytes_and_rejects_garbage() {
+        let filter = guid_filter("00112233445566778899AABBccddeeff", "CN=g,DC=x").expect("filter");
+        assert_eq!(
+            filter,
+            "(&(objectGUID=\\00\\11\\22\\33\\44\\55\\66\\77\\88\\99\\aa\\bb\\cc\\dd\\ee\\ff)(!(userAccountControl:1.2.840.113556.1.4.803:=2))(memberOf:1.2.840.113556.1.4.1941:=CN=g,DC=x))"
+        );
+        assert_eq!(guid_filter("", "g"), None);
+        assert_eq!(guid_filter(&"a".repeat(31), "g"), None);
+        assert_eq!(guid_filter(&"a".repeat(33), "g"), None);
+        assert_eq!(guid_filter(&format!("{}*)", "a".repeat(30)), "g"), None);
+        let escaped = guid_filter(&"a".repeat(32), "CN=a)(b,DC=x").expect("filter");
+        assert!(escaped.ends_with("=CN=a\\29\\28b,DC=x))"), "{escaped}");
+    }
+
+    #[test]
     fn precheck_rejects_empty_and_too_long() {
         assert_eq!(precheck("u", "p"), Ok("u"));
         assert_eq!(precheck("  u ", "p"), Ok("u"));
@@ -533,6 +652,10 @@ pub(crate) mod fake {
     pub(crate) struct FakeDirectory {
         pub calls: std::sync::atomic::AtomicUsize,
         pub result: std::sync::Mutex<Result<AdUser, AdError>>,
+        /// Ответы перепроверки по guid; нет записи -- `Ok(true)`.
+        pub still: std::sync::Mutex<std::collections::HashMap<String, Result<bool, AdError>>>,
+        /// guid, по которым спрашивали перепроверку, по порядку.
+        pub still_calls: std::sync::Mutex<Vec<String>>,
     }
 
     impl FakeDirectory {
@@ -540,6 +663,8 @@ pub(crate) mod fake {
             Arc::new(Self {
                 calls: std::sync::atomic::AtomicUsize::new(0),
                 result: std::sync::Mutex::new(result),
+                still: std::sync::Mutex::new(std::collections::HashMap::new()),
+                still_calls: std::sync::Mutex::new(Vec::new()),
             })
         }
     }
@@ -548,6 +673,21 @@ pub(crate) mod fake {
         fn authenticate<'a>(&'a self, _login: &'a str, _password: &'a str) -> AdFuture<'a> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let result = self.result.lock().expect("fake mutex").clone();
+            Box::pin(async move { result })
+        }
+
+        fn still_allowed<'a>(&'a self, guid: &'a str) -> AdCheckFuture<'a> {
+            self.still_calls
+                .lock()
+                .expect("fake mutex")
+                .push(guid.to_string());
+            let result = self
+                .still
+                .lock()
+                .expect("fake mutex")
+                .get(guid)
+                .cloned()
+                .unwrap_or(Ok(true));
             Box::pin(async move { result })
         }
     }
@@ -612,5 +752,34 @@ mod live_tests {
         assert_eq!(upn.guid, ok.guid);
         let star = dir.authenticate("*", "Supp0rt-1!pass").await;
         assert_eq!(star, Err(AdError::Rejected), "подстановка");
+    }
+
+    #[tokio::test]
+    #[ignore = "нужен контейнер rcdesk-ad из infra/ad-test"]
+    async fn ad_live_still_allowed() {
+        let dir = directory();
+        let support1 = dir
+            .authenticate("support1", "Supp0rt-1!pass")
+            .await
+            .expect("support1");
+        let support3 = dir
+            .authenticate("support3", "Supp0rt-3!pass")
+            .await
+            .expect("support3");
+        assert_eq!(dir.still_allowed(&support1.guid).await, Ok(true));
+        assert_eq!(
+            dir.still_allowed(&support3.guid).await,
+            Ok(true),
+            "вложенная группа"
+        );
+        // Отключённого и не члена группы `authenticate` не отдаёт: guid --
+        // служебным поиском без фильтров включённости и группы.
+        let support2 = dir.guid_of_sam("support2").await.expect("guid support2");
+        assert_eq!(dir.still_allowed(&support2).await, Ok(false), "отключён");
+        let user1 = dir.guid_of_sam("user1").await.expect("guid user1");
+        assert_eq!(dir.still_allowed(&user1).await, Ok(false), "не в группе");
+        let missing = "00".repeat(16);
+        assert_eq!(dir.still_allowed(&missing).await, Ok(false), "нет такого");
+        assert_eq!(dir.still_allowed("zz").await, Ok(false), "мусорный guid");
     }
 }

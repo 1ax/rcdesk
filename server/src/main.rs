@@ -1,4 +1,5 @@
 use rcdesk_server::ad::directory_from_env;
+use rcdesk_server::ad_recheck::spawn_ad_recheck;
 use rcdesk_server::admin::admin_emails_from_env;
 use rcdesk_server::app::{app_with_directory, spawn_pin_rotation, Liveness};
 use rcdesk_server::db::Db;
@@ -124,6 +125,10 @@ async fn main() -> anyhow::Result<()> {
     let shutdown_db = db.clone();
     let directory = directory_from_env()?;
     tracing::info!("active directory login: {}", directory.is_some());
+    // AD-1b: отзыв доступа со стороны каталога -- только в AD-режиме.
+    if let Some(directory) = &directory {
+        spawn_ad_recheck(db.clone(), registry.clone(), directory.clone());
+    }
     let admin_emails = admin_emails_from_env();
     tracing::info!("admins configured: {}", admin_emails.len());
     let service = app_with_directory(
