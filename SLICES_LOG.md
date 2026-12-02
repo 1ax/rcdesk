@@ -80,6 +80,14 @@
 - **В AD-1b взять:** `prune_empty_owners` удалит AD-владельца без устройств с токенами старше 30 дней — исключить
   `ad_users`; путь без `RCDESK_AD_CA_FILE` (системные корни) тестом не покрыт; `SearchEntry::construct` паникует на битом
   BER (ответ доверенного DC — риск принят).
+- **AD-1b ✅ (`7daced0`):** общий список через материализацию `ownership` (вход → все хосты; регистрация хоста → все
+  `ad_users` + push `Devices`); выключены `Join`, passkey, почта/пароль, ручные устройства и роутер (`disabled in domain
+  mode`, один guard в `run_client`); `ForgetDevice` — удаление у всех, только офлайн (вернувшийся хост после трёх
+  `unknown device` перерегистрируется новым); `ad_recheck.rs` раз в 5 мин (`still_allowed` по `objectGUID`): нет — токены
+  удалены, `SignedOut`, `ad_users` цел; DC недоступен — ничего; `sessions.actor` (в v10, v11 не заводили);
+  `prune_empty_owners` не трогает AD-владельцев. Фикс AD-1a: `merge_anonymous_owner` не глотает AD-владельца. Гейты:
+  server lib `223 passed; 0 failed; 2 ignored`, bin `6`, signaling `116 passed`, host `674 passed; 0 failed; 4 ignored`,
+  proto `119`; live-тесты `ad_live_*` 2 ok. Отзыв не рвёт уже идущий видеосеанс (как `RevokeBrowser`) — вопрос владельцу.
 
 **2026-12-01 (поздний вечер): TURN-443 — решение владельца «оставить как есть» (не долг).**
 - Разведка: у VPS один IPv4, 443 (v4 и v6) занят nginx FastPanel; nginx 1.30.8 с `stream`/`ssl_preread`; на SNI
