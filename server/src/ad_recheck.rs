@@ -15,6 +15,7 @@ use crate::ad::{AdError, Directory, SharedDirectory};
 use crate::db::{AdUserRow, Db};
 use crate::ice::now_unix;
 use crate::registry::Registry;
+use crate::ws::{end_session_logged, notify_device_owners};
 
 /// Как часто обходим доменных владельцев с токенами; первая проверка -- через
 /// столько же после старта.
@@ -68,15 +69,35 @@ pub async fn recheck_owner(
     }
 }
 
-/// Удаляет все токены владельца и обезличивает его живые соединения: каждое
-/// получает `SignedOut` (то же, что при `RevokeBrowser` своего токена) и
-/// перестаёт получать push-`Devices`. Строка `ad_users` и сам владелец
-/// остаются: вернут в группу -- войдёт снова тем же владельцем.
+/// Удаляет все токены владельца, обрывает его идущие сеансы и обезличивает
+/// живые соединения. Сеанс принадлежит владельцу, если его клиентское
+/// соединение -- наблюдатель владельца (`owner_watchers`): именно оно
+/// авторизовано его токеном. Как при `Bye` клиента: хост получает `Bye`,
+/// строка `sessions` закрывается с `end_reason = 'revoked'`; клиент получает
+/// `Bye` (как при `Bye` хоста) и затем `SignedOut`. Строка `ad_users` и сам
+/// владелец остаются: вернут в группу -- войдёт снова тем же владельцем.
 fn revoke_owner(db: &Db, registry: &Registry, owner_id: &str) -> anyhow::Result<usize> {
     let removed = db.delete_all_tokens(owner_id)?;
+    let mut freed_hosts = Vec::new();
     for watcher in registry.owner_watchers(owner_id) {
+        for (session_id, host_id, host_tx) in registry.end_client_sessions(&watcher) {
+            tracing::info!(%session_id, "session ended: ad access revoked");
+            end_session_logged(db, &session_id, "revoked");
+            let _ = host_tx.send(SignalMessage::Bye {
+                session_id: session_id.clone(),
+                reason: None,
+            });
+            let _ = watcher.send(SignalMessage::Bye {
+                session_id,
+                reason: None,
+            });
+            freed_hosts.push(host_id);
+        }
         registry.watch_owner(&watcher, None);
         let _ = watcher.send(SignalMessage::SignedOut);
+    }
+    for host_id in freed_hosts {
+        notify_device_owners(db, registry, &host_id);
     }
     Ok(removed)
 }
@@ -308,5 +329,102 @@ mod tests {
             .expect("login");
 
         assert_eq!((again, created), (owner, false));
+    }
+
+    /// Хост `host_id` в сеансе с клиентом `client`; в журнале открытая строка.
+    fn open_session(
+        db: &Db,
+        registry: &Registry,
+        owner: &str,
+        host_id: &str,
+        client: &Tx,
+    ) -> (String, tokio::sync::mpsc::Receiver<SignalMessage>) {
+        let (host_tx, host_rx, _kill) = Tx::channel();
+        registry.register_host(
+            host_id.to_string(),
+            host_id.to_string(),
+            host_tx,
+            None,
+            false,
+        );
+        let (session_id, _, _) = registry
+            .join_by_host_id(host_id, client.clone())
+            .expect("join");
+        db.insert_session(&session_id, host_id, Some(owner), "device", "UA", 20)
+            .expect("session row");
+        (session_id, host_rx)
+    }
+
+    fn denied(guid: &str) -> std::sync::Arc<FakeDirectory> {
+        let fake = FakeDirectory::new(user(guid));
+        fake.still
+            .lock()
+            .expect("fake")
+            .insert(guid.to_string(), Ok(false));
+        fake
+    }
+
+    #[tokio::test]
+    async fn revoke_ends_owner_sessions_only() {
+        let db = Db::in_memory().expect("db");
+        let registry = Registry::new();
+        let owner = ad_owner(&db, "g1");
+        let other = ad_owner(&db, "g2");
+        let (client, mut client_rx, _k1) = Tx::channel();
+        registry.watch_owner(&client, Some(&owner));
+        let (sid, mut host_rx) = open_session(&db, &registry, &owner, "h1", &client);
+        let (other_client, mut other_rx, _k2) = Tx::channel();
+        registry.watch_owner(&other_client, Some(&other));
+        let (other_sid, mut other_host_rx) =
+            open_session(&db, &registry, &other, "h2", &other_client);
+        let fake = denied("g1");
+
+        let outcome = recheck_owner(&db, &registry, fake.as_ref(), &row(&db, "g1"), 5).await;
+
+        assert_eq!(outcome, Recheck::Revoked);
+        match host_rx.try_recv() {
+            Ok(SignalMessage::Bye { session_id, reason }) => {
+                assert_eq!((session_id, reason), (sid.clone(), None));
+            }
+            other => panic!("host expected Bye, got {other:?}"),
+        }
+        assert!(matches!(
+            client_rx.try_recv(),
+            Ok(SignalMessage::Bye { session_id, .. }) if session_id == sid
+        ));
+        assert!(matches!(client_rx.try_recv(), Ok(SignalMessage::SignedOut)));
+        assert_eq!(registry.host_presence("h1"), Some(false), "хост свободен");
+        let closed = db.session(&sid).expect("q").expect("row");
+        assert_eq!(closed.end_reason.as_deref(), Some("revoked"));
+        assert!(closed.ended_at.is_some());
+
+        assert_eq!(registry.host_presence("h2"), Some(true), "чужой сеанс жив");
+        let alive = db.session(&other_sid).expect("q").expect("row");
+        assert_eq!(alive.ended_at, None);
+        assert!(other_rx.try_recv().is_err());
+        assert!(other_host_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn unavailable_keeps_the_session_alive() {
+        let db = Db::in_memory().expect("db");
+        let registry = Registry::new();
+        let owner = ad_owner(&db, "g1");
+        let (client, mut client_rx, _k) = Tx::channel();
+        registry.watch_owner(&client, Some(&owner));
+        let (sid, mut host_rx) = open_session(&db, &registry, &owner, "h1", &client);
+        let fake = FakeDirectory::new(user("g1"));
+        fake.still
+            .lock()
+            .expect("fake")
+            .insert("g1".to_string(), Err(AdError::Unavailable));
+
+        let outcome = recheck_owner(&db, &registry, fake.as_ref(), &row(&db, "g1"), 5).await;
+
+        assert_eq!(outcome, Recheck::Unavailable);
+        assert_eq!(registry.host_presence("h1"), Some(true));
+        assert_eq!(db.session(&sid).expect("q").expect("row").ended_at, None);
+        assert!(host_rx.try_recv().is_err());
+        assert!(client_rx.try_recv().is_err());
     }
 }

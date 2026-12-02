@@ -937,7 +937,7 @@ fn displace_duplicates_logged(db: &Db, registry: &Registry, owner_id: &str, devi
 /// устройства, у которого есть открытые клиентские соединения, шлём свежий
 /// `Devices` (список собирается один раз на владельца). Ошибки БД только
 /// логируются.
-fn notify_device_owners(db: &Db, registry: &Registry, device_id: &str) {
+pub(crate) fn notify_device_owners(db: &Db, registry: &Registry, device_id: &str) {
     let owners = match db.owners_of_device(device_id) {
         Ok(owners) => owners,
         Err(err) => {
@@ -1092,7 +1092,7 @@ fn current_owner(db: &Db, session: &mut Option<ClientSession>) -> anyhow::Result
 }
 
 /// Закрывает запись журнала сеансов; ошибка БД только логируется.
-fn end_session_logged(db: &Db, session_id: &str, reason: &str) {
+pub(crate) fn end_session_logged(db: &Db, session_id: &str, reason: &str) {
     if let Err(err) = db.end_session(session_id, reason, ice::now_unix() as i64) {
         tracing::error!(?err, "failed to end session log row");
     }

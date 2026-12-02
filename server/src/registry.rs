@@ -710,6 +710,30 @@ impl Registry {
         Some(session.host_tx)
     }
 
+    /// AD-1c: закрывает все сеансы клиентского соединения `client_tx` и
+    /// возвращает `(session_id, host_id, host_tx)` каждого: хосты свободны.
+    /// В отличие от `disconnect_client`, вызывающий сам шлёт `Bye` обеим
+    /// сторонам (принудительный конец сеанса, а не потеря сигналинга).
+    pub fn end_client_sessions(&self, client_tx: &Tx) -> Vec<(String, String, Tx)> {
+        let mut inner = self.inner.lock().expect("registry mutex poisoned");
+        let session_ids: Vec<String> = inner
+            .sessions
+            .iter()
+            .filter(|(_, s)| s.client_tx.same_channel(client_tx))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut ended = Vec::with_capacity(session_ids.len());
+        for session_id in session_ids {
+            if let Some(session) = inner.sessions.remove(&session_id) {
+                if let Some(host) = inner.hosts.get_mut(&session.host_id) {
+                    host.session_id = None;
+                }
+                ended.push((session_id, session.host_id, session.host_tx));
+            }
+        }
+        ended
+    }
+
     /// D34: хост сеанса клиента (до закрытия сеанса), чтобы уведомить
     /// владельцев устройства о смене занятости.
     pub fn session_host_id(&self, session_id: &str, client_tx: &Tx) -> Option<String> {
