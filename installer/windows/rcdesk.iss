@@ -13,6 +13,10 @@
 ; /SERVER=<адрес> -- подключаться к LAN-хабу (192.168.1.10, hub:9443 или
 ; полный wss://…/ws). Без обоих параметров тихая установка settings.json не
 ; трогает (так работает самообновление).
+; /FULL -- полный режим (служба Windows) в тихой и обычной установке; нужны
+; права администратора. Сочетается с /SERVER= (установка по GPO от SYSTEM:
+; лёгкий режим там бессмыслен) и работает без него. Без /FULL режим выбирается
+; как раньше.
 
 #ifndef AppVersion
   #error Передайте версию: iscc /DAppVersion=X.Y.Z
@@ -127,8 +131,9 @@ var
   ModePage: TInputOptionWizardPage;
   ServerPage: TInputOptionWizardPage;
   HubAddrPage: TInputQueryWizardPage;
-  // Параметры тихой установки (/HUB, /SERVER=); см. InitializeSetup.
+  // Параметры тихой установки (/HUB, /FULL, /SERVER=); см. InitializeSetup.
   ParamHub: Boolean;
+  ParamFull: Boolean;
   ParamServer: String;
   // Писать ли settings.json и трогать правило брандмауэра (см. InitializeWizard).
   SettingsTouched: Boolean;
@@ -286,12 +291,13 @@ begin
       Result := True;
 end;
 
-// Тихие /HUB и /SERVER=: проверяем до показа мастера. Ошибка параметров --
+// Тихие /HUB, /FULL и /SERVER=: проверяем до показа мастера. Ошибка параметров --
 // выход без установки, а не молча облако.
 function InitializeSetup: Boolean;
 begin
   Result := True;
   ParamHub := HasParam('/HUB');
+  ParamFull := HasParam('/FULL');
   ParamServer := Trim(ExpandConstant('{param:SERVER|}'));
   if ParamHub and (ParamServer <> '') then
   begin
@@ -301,6 +307,11 @@ begin
   else if ParamHub and (not IsAdminInstallMode) then
   begin
     Log('/HUB требует прав администратора (хаб = служба Windows)');
+    Result := False;
+  end
+  else if ParamFull and (not IsAdminInstallMode) then
+  begin
+    Log('/FULL требует прав администратора (полный режим = служба Windows)');
     Result := False;
   end
   else if (ParamServer <> '') and (not HubAddressValid(ParamServer)) then
@@ -392,6 +403,13 @@ begin
   begin
     Variant := 2;
     Addr := ParamServer;
+  end;
+  // /FULL: полный режим принудительно (InitializeSetup уже проверил права
+  // администратора). Без /FULL выбор режима не меняем.
+  if ParamFull then
+  begin
+    ModePage.Values[0] := False;
+    ModePage.Values[1] := True;
   end;
   ServerPage.Values[0] := (Variant = 0);
   ServerPage.Values[1] := (Variant = 1);
