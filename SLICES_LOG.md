@@ -91,6 +91,14 @@
 - **AD-1c ✅ (`d2f9e86`):** `revoke_owner` шлёт `Bye` хосту и клиенту сеансов владельца (принадлежность — `client_tx` среди
   `owner_watchers`), хост свободен, `sessions.end_reason = revoked`. server lib `225 passed; 0 failed; 2 ignored`,
   signaling `116`, host `674 passed; 0 failed; 4 ignored`.
+- **AD-2a ✅ (`3fa54f0`, владелец: «один контейнер»):** `cert.rs`/`tls.rs` хаба → `server/src/https/` (git mv), общая
+  раздача статики — `https/web.rs`; хост берёт `rcdesk-server` с фичей `https`, `rcgen` из хоста убран (новых крейтов
+  нет). Бинарник: `RCDESK_HTTPS_PORT`, `RCDESK_TLS_CERT`+`KEY` (PEM-цепочка), иначе самоподписанный в
+  `<каталог БД>/tls/` (SAN `localhost` + `RCDESK_PUBLIC_NAMES`, смена имён — перевыпуск на том же ключе),
+  `RCDESK_WEB_DIR` (в память, симлинки пропускаются); в HTTPS-режиме без TURN и без явного `RCDESK_STUN_URLS` ICE пуст.
+  Фича `https` пока не в default (решить в AD-2b с образом). Гейты: server lib `250 passed; 0 failed; 2 ignored`,
+  tests/https `1`, signaling `116`, host lib `659 passed; 0 failed; 4 ignored` (−15 переехали), hub `2`; clippy в
+  четырёх наборах фич чисто. **Windows CI не прогонялся** — нужен push `wip/ad`.
 
 **2026-12-01 (поздний вечер): TURN-443 — решение владельца «оставить как есть» (не долг).**
 - Разведка: у VPS один IPv4, 443 (v4 и v6) занят nginx FastPanel; nginx 1.30.8 с `stream`/`ssl_preread`; на SNI
