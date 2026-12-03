@@ -2946,7 +2946,7 @@ dependencies = [
 
 [[package]]
 name = "rcdesk-host"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3000,7 +3000,7 @@ dependencies = [
 
 [[package]]
 name = "rcdesk-proto"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -3009,7 +3009,7 @@ dependencies = [
 
 [[package]]
 name = "rcdesk-server"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "anyhow",
  "argon2",
