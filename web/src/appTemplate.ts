@@ -36,6 +36,7 @@ export function appTemplate(params: { downloadBlock: string }): string {
           <span id="ad-bar-name" class="ad-bar-name"></span>
           <button id="ad-sign-out-btn" class="btn btn-secondary">Выйти</button>
         </div>
+        <div class="ad-status-slot" id="ad-status-slot"></div>
         <p class="hint ad-empty" id="ad-empty" hidden>Компьютеров пока нет. Установите rcdesk на рабочие ПК с адресом этого сервера — см. <a href="/help.html#ad">инструкцию</a>.</p>
         <div class="home-grid">
           <section class="home-main">

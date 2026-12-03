@@ -313,6 +313,15 @@ export function mount(root: Element | null): void {
   const pinInput = root.querySelector<HTMLInputElement>("#pin-input")!;
   const connectBtn = root.querySelector<HTMLButtonElement>("#connect-btn")!;
   const pinStatus = root.querySelector<HTMLParagraphElement>("#pin-status")!;
+  // AD-режим прячет `#pin-panel`, а `#pin-status` несёт итог сеанса («Сеанс
+  // завершён», «отклонил», «не ответил», ошибки подключения): в AD-режиме он
+  // переезжает под строку «Вы вошли как …», иначе живёт в панели PIN.
+  const pinStatusHome = pinStatus.parentElement;
+  const adStatusSlot = root.querySelector<HTMLElement>("#ad-status-slot");
+  function placePinStatus(adMode: boolean): void {
+    const target = adMode ? adStatusSlot : pinStatusHome;
+    if (target && pinStatus.parentElement !== target) target.append(pinStatus);
+  }
   const video = root.querySelector<HTMLVideoElement>("#video")!;
   // Focusable so it can receive `keydown`/`keyup` (see `input.ts`'s
   // `attachInput`, which listens on the video element itself); a click
@@ -1436,6 +1445,7 @@ export function mount(root: Element | null): void {
     accountPanel.setAdMode(msg.ad_login === true);
     adLogin.onAuthenticated(msg);
     devicesPanel.setAdMode(msg.ad_login === true);
+    placePinStatus(msg.ad_login === true);
     devicesPanel.render();
     accountPanel.onAuthenticated();
     // Confirms a reconnect (slice 3.5a) succeeded, if that's what this is --
