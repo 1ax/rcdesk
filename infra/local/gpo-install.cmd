@@ -13,10 +13,11 @@ if "%~2"=="" goto usage
 sc query rcdesk >nul 2>&1
 if not errorlevel 1 exit /b 0
 
-if not exist "%~1" (
-  >>"%RC_LOG%" echo %date% %time% installer not found: %~1
-  exit /b 1
-)
+if exist "%~1" goto install
+>>"%RC_LOG%" echo %date% %time% installer not found: %~1
+exit /b 1
+
+:install
 
 >>"%RC_LOG%" echo %date% %time% installing rcdesk, server %~2
 "%~1" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /FULL /SERVER=%~2 /LOG="%ProgramData%\rcdesk-gpo-install.log"
