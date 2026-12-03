@@ -9,6 +9,8 @@ WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY web/ ./
+# vite.config.ts публикует файлы infra/local как /local/* (../infra/local).
+COPY infra/local/ /infra/local/
 RUN npm run build
 
 FROM rust:1.98.1-bookworm AS builder

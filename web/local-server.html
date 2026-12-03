@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>rcdesk — локальный сервер с Active Directory</title>
+    <meta name="theme-color" content="#0b0c0f" />
+    <link rel="icon" href="/icons/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/icons/favicon-32.png" sizes="32x32" type="image/png" />
+    <link rel="stylesheet" href="/src/help.css" />
+  </head>
+  <body>
+    <main class="help">
+      <div class="help-top">
+        <h1>Локальный сервер rcdesk с Active Directory</h1>
+        <a href="/help.html#ad">← К инструкции</a>
+      </div>
+      <p class="lead">Инструкция для администратора организации: как поставить свой сервер rcdesk внутри сети и установить rcdesk на рабочие компьютеры. Предварительно знать rcdesk не нужно.</p>
+
+      <nav class="toc" aria-label="Содержание">
+        <ol>
+          <li><a href="#what">Что это и для кого</a></li>
+          <li><a href="#requirements">Что нужно</a></li>
+          <li><a href="#ports">Порты</a></li>
+          <li><a href="#server">Установка сервера</a></li>
+          <li><a href="#pc">Установка rcdesk на компьютеры</a></li>
+          <li><a href="#gpo">Установка через групповую политику (GPO)</a></li>
+          <li><a href="#confirm">Окно «Разрешить подключение?»</a></li>
+          <li><a href="#revoke">Как работает отзыв доступа</a></li>
+          <li><a href="#update">Обновление и резервная копия</a></li>
+          <li><a href="#problems">Если не работает</a></li>
+        </ol>
+      </nav>
+
+      <h2 id="what">Что это и для кого</h2>
+      <p>rcdesk показывает экран удалённого компьютера прямо в браузере. Локальный сервер — это свой сервер rcdesk внутри вашей сети для организации с доменом Active Directory (AD).</p>
+      <ul>
+        <li>Сотрудник техподдержки открывает страницу сервера и входит своей доменной учёткой. Отдельных паролей rcdesk нет.</li>
+        <li>Он видит общий список компьютеров организации и подключается к нужному.</li>
+        <li>Интернет, сайт rcdesk.app, почта и TURN-сервер не нужны. Доступ к серверу из внешней сети тоже не нужен: всё работает внутри вашей сети.</li>
+        <li>Сервер — один контейнер Docker. Образ <code>ghcr.io/1ax/rcdesk-server</code> тот же, что у облачной версии.</li>
+      </ul>
+      <p>Страница, которую вы читаете, есть и на самом сервере: <code>https://&lt;имя сервера&gt;/local-server.html</code>.</p>
+
+      <h2 id="requirements">Что нужно</h2>
+      <ul>
+        <li><strong>Виртуальная машина с Ubuntu Server 22.04 или 24.04</strong> с установленными Docker Engine и плагином <code>docker compose</code> (<a href="https://docs.docker.com/engine/install/ubuntu/">инструкция Docker</a>). Машине нужен доступ к <code>ghcr.io</code>, чтобы скачать образ.</li>
+        <li><strong>Служебная учётка AD только для чтения.</strong> Обычная доменная учётка без особых прав: она ищет пользователей и проверяет членство в группе. Её пароль хранится в файле <code>.env</code> на сервере (права <code>600</code>).</li>
+        <li><strong>Группа техподдержки в AD.</strong> Входить смогут только её члены (вложенные группы учитываются). Список компьютеров общий для всех членов группы.</li>
+        <li><strong>Корневой сертификат домена</strong> в формате PEM: им сервер проверяет защищённое соединение (LDAPS) с контроллером домена.</li>
+        <li>По желанию: <strong>сертификат сервера из AD CS</strong> (пара файлов PEM) на DNS-имя сервера. С ним браузеры не предупреждают о самоподписанном сертификате.</li>
+      </ul>
+
+      <h2 id="ports">Порты</h2>
+      <ul>
+        <li><strong>К серверу: 443/TCP.</strong> Через него идут страница, вход и сигнализация.</li>
+        <li><strong>Видео идёт напрямую по UDP</strong> между браузером техподдержки и рабочим ПК, через сервер оно не проходит. На каждый сеанс используются случайные порты, поэтому между подсетями техподдержки и ПК UDP должен быть разрешён.</li>
+        <li>Если на ПК стоит ViPNet или другой персональный фильтр приложений, нужно правило, разрешающее входящий UDP для <code>C:\Program Files\rcdesk\rcdesk-host.exe</code> (служба) и <code>C:\Program Files\rcdesk\rcdesk-agent.exe</code>.</li>
+        <li><strong>От сервера: TCP 636</strong> до контроллера домена (LDAPS).</li>
+      </ul>
+
+      <h2 id="server">Установка сервера</h2>
+      <p>Все команды выполняются на VM с Ubuntu. Файлы настройки скачиваются прямо с этого сайта.</p>
+      <ol>
+        <li>Создайте каталог и скачайте файлы:
+          <pre><code>mkdir -p ~/rcdesk/tls &amp;&amp; cd ~/rcdesk
+curl -fLO https://rcdesk.app/local/docker-compose.yml
+curl -fL -o .env https://rcdesk.app/local/env.example
+chmod 600 .env</code></pre>
+          Файлы можно скачать и браузером: <a href="/local/docker-compose.yml">docker-compose.yml</a> и <a href="/local/env.example">env.example</a> (переименуйте его в <code>.env</code>).
+        </li>
+        <li>Откройте <code>.env</code> и заполните значения (плейсхолдеры в нём — примеры, замените своими):
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Переменная</th><th>Что задать</th></tr></thead>
+              <tbody>
+                <tr><td><code>RCDESK_AD_URL</code></td><td>Адрес LDAPS контроллера домена, только <code>ldaps://</code>, например <code>ldaps://dc1.corp.local:636</code>. Имя должно совпадать с именем в сертификате контроллера.</td></tr>
+                <tr><td><code>RCDESK_AD_BASE_DN</code></td><td>База поиска пользователей, например <code>DC=corp,DC=local</code>.</td></tr>
+                <tr><td><code>RCDESK_AD_GROUP_DN</code></td><td>DN группы техподдержки, например <code>CN=rcdesk-support,OU=Groups,DC=corp,DC=local</code>. Войти могут только её члены, вложенные группы учитываются.</td></tr>
+                <tr><td><code>RCDESK_AD_BIND_DN</code></td><td>Служебная учётка только для чтения (DN или UPN), например <code>svc-rcdesk@corp.local</code>. Прав на запись не нужно.</td></tr>
+                <tr><td><code>RCDESK_AD_BIND_PASSWORD</code></td><td>Пароль служебной учётки.</td></tr>
+                <tr><td><code>RCDESK_AD_CA_FILE</code></td><td>Путь к корневому сертификату домена внутри контейнера, например <code>/tls/domain-ca.pem</code> (файл лежит в каталоге <code>tls/</code>). Без него проверка идёт по системному хранилищу образа, где корпоративного корня нет.</td></tr>
+                <tr><td><code>RCDESK_PUBLIC_NAMES</code></td><td>DNS-имя сервера и его IP в сети через запятую, например <code>rcdesk.corp.local,10.0.0.5</code>. Нужны для самоподписанного сертификата; без них берётся имя хоста контейнера, которое браузер не узнает.</td></tr>
+                <tr><td><code>RCDESK_TLS_CERT</code>, <code>RCDESK_TLS_KEY</code></td><td>Необязательно: пара PEM из AD CS, например <code>/tls/server.pem</code> и <code>/tls/server.key</code> (цепочка с листом первым и ключ). Раскомментируйте обе строки, только вместе. Без них сервер выпускает самоподписанный сертификат.</td></tr>
+                <tr><td><code>RCDESK_AD_CONFIRM</code></td><td>Необязательно: <code>1</code> включает окно «Разрешить подключение?» на ПК, см. <a href="#confirm">раздел ниже</a>.</td></tr>
+                <tr><td><code>IMAGE_TAG</code></td><td>Необязательно: тег образа, по умолчанию <code>latest</code>. Для воспроизводимости можно закрепить тег вида <code>sha-&lt;7 символов коммита&gt;</code>.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </li>
+        <li>Положите в каталог <code>tls/</code> корневой сертификат домена (имя файла как в <code>RCDESK_AD_CA_FILE</code>) и, если нужен свой сертификат сервера, пару PEM. Закрытый ключ должен читаться пользователем контейнера (uid 65534), но не остальными:
+          <pre><code>sudo chown 65534:65534 tls/server.key
+sudo chmod 600 tls/server.key</code></pre>
+        </li>
+        <li>Запустите сервер и посмотрите журнал:
+          <pre><code>docker compose up -d
+docker compose logs</code></pre>
+          В журнале должны быть строки про режим AD и отпечаток сертификата. Если сервер не стартовал, в журнале будет причина (например, не задана одна из переменных AD).
+        </li>
+        <li>Откройте <code>https://&lt;имя сервера&gt;/</code> (например, <code>https://rcdesk.corp.local/</code>) в браузере. Появится форма «Вход для техподдержки». С самоподписанным сертификатом браузер один раз предупредит — подтвердите исключение (или используйте сертификат из AD CS).</li>
+      </ol>
+
+      <h2 id="pc">Установка rcdesk на компьютеры</h2>
+      <p>rcdesk ставится на каждый компьютер, к которому будет подключаться техподдержка. Установщик для Windows: <a href="https://github.com/1ax/rcdesk/releases/latest/download/rcdesk-setup.exe">rcdesk-setup.exe</a> (то же, что на главной странице).</p>
+
+      <h3>Вручную</h3>
+      <ol>
+        <li>Запустите <code>rcdesk-setup.exe</code>. Установщик не подписан, поэтому SmartScreen покажет «Windows защитила ваш компьютер»: «Подробнее» → «Выполнить в любом случае».</li>
+        <li>На странице режима выберите «Полный».</li>
+        <li>На странице сервера выберите «Без интернета: подключаться к LAN-хабу в этой сети» и укажите адрес сервера вместе с портом: <code>rcdesk.corp.local:443</code>. Порт обязателен, иначе подставится 8443.</li>
+      </ol>
+
+      <h3>Тихая установка</h3>
+      <p>Параметр <code>/SERVER=&lt;адрес&gt;</code> задаёт сервер без мастера, параметр <code>/FULL</code> включает полный режим:</p>
+      <pre><code>rcdesk-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /FULL /SERVER=rcdesk.corp.local:443</code></pre>
+      <p><code>/FULL</code> ставит rcdesk как службу Windows <code>rcdesk</code>: она работает до входа пользователя, на экране блокировки и в окнах администратора. Без <code>/FULL</code> тихая установка выбирает лёгкий режим (автозапуск агента в профиле текущего пользователя), а под SYSTEM в GPO он бесполезен, поэтому для GPO <code>/FULL</code> обязателен. Для <code>/FULL</code> нужны права администратора (запуск от имени SYSTEM в GPO подходит).</p>
+      <p>Адрес без схемы превращается в <code>wss://&lt;адрес&gt;/ws</code>. Сертификат сервера rcdesk на ПК закрепляет при первом подключении, отдельно доверять ему на ПК не требуется.</p>
+
+      <h3>Удаление</h3>
+      <p>Штатно через «Приложения» или командой <code>"C:\Program Files\rcdesk\unins000.exe" /VERYSILENT</code>.</p>
+
+      <h2 id="gpo">Установка через групповую политику (GPO)</h2>
+      <ol>
+        <li>Скачайте сценарий <a href="/local/gpo-install.cmd">gpo-install.cmd</a> (<code>https://rcdesk.app/local/gpo-install.cmd</code>) и установщик <code>rcdesk-setup.exe</code>. Положите оба файла в <code>\\&lt;домен&gt;\NETLOGON\rcdesk\</code> или другую папку, где у группы «Компьютеры домена» есть право чтения.</li>
+        <li>В «Управлении групповой политикой» создайте GPO и свяжите его с OU, где лежат компьютеры.</li>
+        <li>Конфигурация компьютера → Политики → Конфигурация Windows → Сценарии (запуск/завершение) → Автозагрузка → Добавить:
+          <ul>
+            <li>имя сценария: <code>\\&lt;домен&gt;\NETLOGON\rcdesk\gpo-install.cmd</code>;</li>
+            <li>параметры сценария: <code>\\&lt;домен&gt;\NETLOGON\rcdesk\rcdesk-setup.exe rcdesk.corp.local:443</code>.</li>
+          </ul>
+        </li>
+        <li>Установка произойдёт при следующей перезагрузке ПК. Для проверки на одном ПК выполните <code>gpupdate /force</code> и перезагрузите его.</li>
+      </ol>
+      <p>Сценарий ничего не делает, если служба <code>rcdesk</code> уже есть (дальше rcdesk на ПК обновляется сам). Логи на ПК: <code>%ProgramData%\rcdesk-gpo.log</code> (сценарий) и <code>%ProgramData%\rcdesk-gpo-install.log</code> (установщик).</p>
+
+      <h2 id="confirm">Окно «Разрешить подключение?»</h2>
+      <p>По умолчанию техподдержка подключается к ПК без вопроса. Чтобы пользователь ПК сам разрешал каждое подключение, добавьте в <code>.env</code> строку <code>RCDESK_AD_CONFIRM=1</code> и выполните <code>docker compose up -d</code>.</p>
+      <p>На ПК появится окно на 30 секунд: «Техподдержка: &lt;имя&gt; хочет подключиться к этому компьютеру и управлять им. Разрешить?» Отказ или молчание отклоняют подключение. Окна нет, и подключение проходит сразу, когда экран заблокирован, когда на ПК никто не вошёл и когда тот же сотрудник подключается повторно (пока идёт его сеанс и ещё 2 минуты после него).</p>
+      <p>Нужна версия rcdesk на ПК с этой функцией: на старой подключение пройдёт без вопроса, поэтому обновите rcdesk на рабочих компьютерах.</p>
+
+      <h2 id="revoke">Как работает отзыв доступа</h2>
+      <p>Раз в 5 минут сервер перепроверяет каждого вошедшего служебной учёткой. Если учётку отключили или убрали из группы техподдержки, её токены удаляются, а идущие сеансы обрываются. Если контроллер домена недоступен, никого не отзывают. PIN, вход по почте и passkey в этом режиме выключены.</p>
+
+      <h2 id="update">Обновление и резервная копия</h2>
+      <h3>Обновление сервера</h3>
+      <pre><code>docker compose pull &amp;&amp; docker compose up -d</code></pre>
+      <p>Данные (список компьютеров, журнал) лежат в томе и сохраняются. rcdesk на компьютерах обновляется сам.</p>
+      <h3>Резервная копия</h3>
+      <p>Всё состояние — в томе <code>local-data</code> (файл базы <code>rcdesk.db</code> и самоподписанный сертификат). Копия делается при остановленном сервере:</p>
+      <pre><code>docker compose stop
+docker run --rm -v rcdesk-local_local-data:/data -v "$PWD":/backup debian:bookworm-slim \
+  tar czf /backup/rcdesk-data-$(date +%F).tgz -C /data .
+docker compose start</code></pre>
+
+      <h2 id="problems">Если не работает</h2>
+      <ul>
+        <li><strong>Сервер не запустился.</strong> Выполните <code>docker compose logs</code>: причина будет в журнале (например, не задана одна из переменных AD или не найден файл сертификата в <code>tls/</code>).</li>
+        <li><strong>«Контроллер домена недоступен, попробуйте позже».</strong> Сервер не достучался до контроллера. Проверьте <code>RCDESK_AD_URL</code> (имя должно совпадать с именем в сертификате контроллера), что с сервера открыт TCP 636 и что в <code>tls/</code> лежит корневой сертификат домена, указанный в <code>RCDESK_AD_CA_FILE</code>.</li>
+        <li><strong>«Неверный логин или пароль, либо нет доступа к rcdesk».</strong> Проверьте пароль и раскладку и убедитесь, что учётка входит в группу, указанную в <code>RCDESK_AD_GROUP_DN</code> (вложенные группы учитываются).</li>
+        <li><strong>Компьютер не появляется в списке.</strong> Проверьте адрес сервера в установке rcdesk на ПК: порт <code>:443</code> обязателен. Убедитесь, что ПК достучивается до сервера по 443/TCP, и что rcdesk установлен в полном режиме. Для установки через GPO смотрите логи <code>%ProgramData%\rcdesk-gpo.log</code> и <code>%ProgramData%\rcdesk-gpo-install.log</code>.</li>
+        <li><strong>Подключение не устанавливается, картинки нет.</strong> Проверьте, что между компьютером техподдержки и ПК разрешён UDP и что для <code>rcdesk-host.exe</code> есть правило в ViPNet или другом фильтре.</li>
+      </ul>
+    </main>
+  </body>
+</html>

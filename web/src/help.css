@@ -145,3 +145,17 @@ body {
   background: var(--panel);
   font-weight: 600;
 }
+
+.help pre {
+  margin: 10px 0;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  overflow-x: auto;
+}
+
+.help pre code {
+  padding: 0;
+  background: none;
+}
