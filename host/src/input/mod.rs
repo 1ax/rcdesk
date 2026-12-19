@@ -14,7 +14,7 @@ use proto::input::{InputMessage, PointerButton};
 
 pub mod keymap;
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod enigo;
 
 /// Something that can inject synthetic mouse/keyboard input into the host
@@ -49,7 +49,7 @@ pub trait Injector: Send {
 pub const MAX_TEXT_BYTES: usize = 4096;
 
 /// An `Injector` that only logs what it would have done. Used on platforms
-/// without a real backend (anything but macOS/Windows), so a session can be
+/// without a real backend (anything but macOS/Windows/Linux), so a session can be
 /// exercised end to end without touching the real mouse/keyboard, and by
 /// `crate::signaling::start_session` as the fallback when `HostContext::build_injector`
 /// fails (e.g. missing the macOS Accessibility permission, or `serve
@@ -668,9 +668,8 @@ mod tests {
         let sender = router.sender();
 
         // Use a pointer button rather than `Key` here: `keymap::to_keycode`
-        // is empty on platforms without a real `Injector` backend (Linux
-        // CI), so a button press exercises `release_all` the same way on
-        // every platform this test runs on.
+        // is empty on platforms without a real `Injector` backend, so a button
+        // press exercises `release_all` the same way on every platform.
         sender
             .send(InputMessage::PointerButton {
                 button: PointerButton::Left,
@@ -752,7 +751,7 @@ mod tests {
         assert_eq!(calls.last(), Some(&Call::PointerMove(999, 250)));
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     #[test]
     fn key_message_uses_platform_keycode() {
         let (injector, calls, _gate) = FakeInjector::new((1000, 500));
@@ -908,7 +907,7 @@ mod tests {
         for i in 0..(INPUT_QUEUE_CAPACITY + 8) {
             // Button presses, not keys: only `PointerMove` is coalesced,
             // and `Key` never reaches the injector on platforms without a
-            // keymap (Linux CI), so nothing would stall on the gate.
+            // keymap, so nothing would stall on the gate there.
             let msg = InputMessage::PointerButton {
                 button: PointerButton::Left,
                 pressed: i % 2 == 0,

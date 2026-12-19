@@ -89,6 +89,14 @@ DISPLAY=:1 XAUTHORITY=/home/antigravity/.Xauthority \
 3. Добавить Linux keymap в `host/src/input/keymap.rs`; проверить английскую и русскую раскладки, Unicode-ввод, сочетания и повторы.
 4. В `web/src/keyRemap.ts` сохранить преобразование Cmd в Ctrl только для Windows-хоста; проверить управление Ubuntu из Chrome и Safari на macOS.
 
+### Результат этапа 3, 2026-12-20
+
+- Linux подключён к существующему `EnigoInjector`: `enigo 0.6.1` с x11rb backend использует XTest для движения, кнопок, колеса и клавиш, а `text()` вводит Unicode через временную привязку свободных X11 keycode. Новых крейтов нет.
+- `host/src/input/keymap.rs` содержит Linux-таблицу W3C `KeyboardEvent.code` → X11 keycode (`evdev + 8`): ANSI, модификаторы, навигация, F1–F24, numpad и системные клавиши. `build_real_injector` больше не переводит Linux в режим просмотра.
+- Спайк на XFCE подтвердил движение, клик, Ctrl+A, Unicode `Hello Привет 123` и физические `KeyA`/`KeyJ` в русской раскладке (`ф`/`о`). После спайка раскладка возвращена в `us`.
+- Живой сеанс Chrome на macOS → изолированный сервер и новый Linux-хост: клик по видео, английский и русский ввод, Shift+A, Ctrl+A, Backspace, Enter, колесо и Unicode `Привет 🌍` через `InputMessage::Text` работают. После disconnect с зажатыми Shift и ЛКМ повторный сеанс ввёл строчную `a`: release-all сработал. Ошибок консоли нет.
+- Cmd → Ctrl остаётся только для Windows; существующий web-тест явно проверяет Linux. Safari 27.2 не проверен: `safaridriver` не смог создать automation session (таймаут создания экземпляра Safari).
+
 Результат: полное управление активным рабочим столом без залипших клавиш и кнопок.
 
 ## 4. Интеграция рабочего стола

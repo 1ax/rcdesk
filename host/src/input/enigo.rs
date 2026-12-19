@@ -1,6 +1,6 @@
-//! The real `Injector`: macOS (CGEvent) via `enigo`, Windows mouse/wheel via
-//! `enigo` and keys via `SendInput` directly (see
-//! `docs/host-libs-api-notes.md`'s `enigo` section).
+//! The real `Injector`: macOS (CGEvent) and Linux (XTest, x11rb backend) via
+//! `enigo`, Windows mouse/wheel via `enigo` and keys via `SendInput` directly
+//! (see `docs/host-libs-api-notes.md`'s `enigo` section).
 //!
 //! macOS requires the "Universal Access" (Accessibility) TCC permission;
 //! without it, events are silently not delivered (see `docs/dev-run.md`).

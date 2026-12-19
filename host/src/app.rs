@@ -185,14 +185,9 @@ pub fn build_screen_source(
 /// here a no-op is the correct behavior rather than a failure, since a host
 /// with no way to inject input isn't a broken host, just one that can only
 /// be watched.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub fn build_real_injector() -> anyhow::Result<Box<dyn Injector>> {
     Ok(Box::new(crate::input::enigo::EnigoInjector::new()?))
-}
-
-#[cfg(target_os = "linux")]
-pub fn build_real_injector() -> anyhow::Result<Box<dyn Injector>> {
-    Err(anyhow::anyhow!("ввод для Linux пока не реализован"))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]

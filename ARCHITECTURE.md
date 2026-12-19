@@ -25,7 +25,7 @@ fps, аппаратное кодирование. Ориентир — Chrome Re
 | Кодек, запасной | `openh264` (Cisco, программный) | Портативно, лицензионно чисто, достаточно для 1080p30 на M4/современном x64. Запасной путь, если нативный кодер не создался, и единственный вне macOS/Windows. Потолок QP 30 по умолчанию (`--max-qp`) против размытого текста. |
 | Кодек, аппаратный | VideoToolbox (macOS) через `objc2-video-toolbox`; Media Foundation H.264 MFT (Windows) через `windows` (слайс 2.2) | Аппаратное кодирование без зависимости от ffmpeg. `--encoder auto`: VT на macOS; на Windows — любой MFT, аппаратный первым, программный Microsoft вторым (на стенде он быстрее и резче openh264, слайс 2.2); при ошибке создания — откат на openh264. Кодер сам конвертирует `RawFrame` в свой вход (VT и MF — NV12, openh264 — I420). |
 | WebRTC на хосте | `webrtc` (webrtc-rs, порт pion) | Полный стек (ICE/DTLS/SRTP/SCTP), interceptors NACK/TWCC, API знаком по pion. Развилка на будущее: `str0m` (sans-IO, встроенный BWE), если упрёмся в управление битрейтом. |
-| Ввод | `enigo` (CGEvent на macOS, SendInput на Windows) | Живой, кроссплатформенный. |
+| Ввод | `enigo` (CGEvent на macOS, XTest на Linux, мышь/колесо на Windows) + `SendInput` для клавиш Windows | Живой, кроссплатформенный. |
 | Буфер обмена | `arboard` | Текст и изображения на обеих платформах. |
 | Async/логи/ошибки | `tokio`, `tracing`, `thiserror` + `anyhow` | Стандарт. |
 | Общие типы протокола | крейт `proto` + `ts-rs` | Один источник правды для Rust и TypeScript; TS-типы генерируются, не пишутся руками. |
@@ -60,7 +60,7 @@ rcdesk/
 │       ├── pipeline/     # capture → encode → RTP; пейсинг, пропуск кадров
 │       ├── adapt/        # контроллер битрейта/fps по REMB, потерям, перезаписи слота
 │       ├── transport/    # webrtc-rs: PeerConnection, треки, data channels
-│       ├── input/        # события ввода → enigo; раскладка клавиш (keymap)
+│       ├── input/        # события ввода → enigo (CGEvent/XTest) / SendInput; раскладка клавиш (keymap)
 │       ├── clipboard/    # буфер обмена (текст, файлы), macos/windows
 │       ├── cursor/       # форма системного курсора, macos/windows
 │       ├── files/        # передача файлов, zip, windows
@@ -579,19 +579,20 @@ WS (`PasskeyRegister*`, `PasskeyLogin*`, `options`/`credential` — JSON webauth
 ## 7. Ввод
 
 Клиент шлёт `event.code` (например `KeyA`, `MetaLeft`) и состояние модификаторов;
-хост переводит в платформенный виртуальный код (macOS — kVK_*, Windows — VK_*).
-Раскладка символов — задача хоста, как при физической клавиатуре. Для текста,
-который браузер не может выразить кодом (IME, вставка), — отдельное сообщение
-`Text { string }` → `enigo.text()`.
+хост переводит в платформенный код (macOS — kVK_*, Windows — PS/2 Scan Code Set 1,
+Linux — X11 keycode = Linux evdev + 8). Раскладка символов — задача хоста, как при
+физической клавиатуре. Для текста, который браузер не может выразить кодом (IME,
+вставка), — отдельное сообщение `Text { text }` → Unicode-ввод на хосте.
 
 Координаты мыши — нормализованные `[0,1]` относительно транслируемого монитора, хост
 масштабирует их в прямоугольник этого монитора в глобальных координатах ОС
 (`input::CaptureRect` из `capture::DisplayInfo`: точки CGEvent на macOS, физические
-пиксели виртуального экрана на Windows) — не зависит от HiDPI и масштаба видео. На
-Windows абсолютное перемещение идёт своим `SendInput` с `MOUSEEVENTF_VIRTUALDESK`
-(`platform::windows::mouse`): `enigo` нормализует только по primary-монитору. Курсор
-рисуется локально в клиенте по форме, присланной хостом (`control: CursorShape`),
-в видео курсор не попадает — экономия битрейта и нулевая задержка курсора.
+пиксели виртуального экрана на Windows, пиксели X11 на Linux) — не зависит от HiDPI
+и масштаба видео. На Windows абсолютное перемещение идёт своим `SendInput` с
+`MOUSEEVENTF_VIRTUALDESK` (`platform::windows::mouse`): `enigo` нормализует только по
+primary-монитору. Курсор рисуется локально в клиенте по форме, присланной хостом
+(`control: CursorShape`), в видео курсор не попадает — экономия битрейта и нулевая
+задержка курсора.
 
 **Раскладка хоста (слайс 4.6c/d).** Клиент шлёт физические коды, поэтому Alt+Shift с Windows-клиента доходит до Mac как
 Option+Shift и раскладку не меняет. Хост macOS переключает включённые клавиатурные источники ввода по кругу сам —
@@ -632,8 +633,9 @@ PeerJoined.view_only)`. Личная настройка — в паре (вла�
 **Текст строкой (слайс H2).** `InputMessage::Text { text }` по каналу `input` — для символов, которые клиент не
 может выразить физическим кодом: экранная клавиатура телефона отдаёт пустой `code` (iOS) или `keyCode 229`
 (Android). Хост вводит строку Unicode-путём мимо раскладки: macOS — `enigo.text()`
-(`CGEventKeyboardSetUnicodeString`), Windows — `SendInput` с `KEYEVENTF_UNICODE` по UTF-16 единицам одним вызовом на
-всю строку (`platform::windows::keyboard::send_unicode`). Лимит `MAX_TEXT_BYTES` 4096, в лог — только длина.
+(`CGEventKeyboardSetUnicodeString`), Linux — `enigo.text()` (Unicode через XTest), Windows — `SendInput` с
+`KEYEVENTF_UNICODE` по UTF-16 единицам одним вызовом на всю строку
+(`platform::windows::keyboard::send_unicode`). Лимит `MAX_TEXT_BYTES` 4096, в лог — только длина.
 Управляющие клавиши по-прежнему `Key`. Хост ≤ 0.1.7 сообщение отбрасывает с `warn`, сеанс не рвётся.
 
 ## 8. Два режима хоста
@@ -982,7 +984,7 @@ AD-3 (сделано): `Authenticated.ad_user` — имя вошедшего (`d
 | `.cargo/audit.toml`: игнор RUSTSEC-2026-0387 (2026-10-24) | host (транзитивно: `crypto-bigint` 0.5.5 ← `elliptic-curve` 0.13 ← `p256` ← `rtc-dtls`) | утечка по времени в «постоянных по времени» операциях, исправлено только в 0.7.6 (несовместимо, нужен `elliptic-curve` 0.14 в webrtc-rs). Сервер не затронут, OPAQUE на Ristretto255; эксплуатация требует замеров на самом хосте. Снять вместе с переходом на webrtc 0.21 (D72), если там уже `elliptic-curve` 0.14 |
 | rtc-turn 0.20.5 (своя копия в `vendor/rtc-turn`, `[patch.crates-io]`) | host (транзитивно через `webrtc`) | одна правка (D75): на 438 Stale Nonce повторить ChannelBind/Refresh/CreatePermission с новым nonce, привязку канала не удалять. coturn 4.18 (stateless nonce) периодически отвечает 438; без правки relay-сеанс рвётся на ~600-й секунде (`no binding found for channel`), аллокация теряется (437). Убрать, когда исправят upstream (в 0.21.1 то же); см. `vendor/rtc-turn/RCDESK-PATCH.md` |
 | scap 0.0.8 (своя копия в `vendor/scap`, `[patch.crates-io]`) | host (macOS/Windows) | захват экрана; NV12 на macOS, BGRA на Windows. Одна правка: `Capturer::get_next_frame_timeout` — без неё `rx.recv()` SCK/WGC не разбудить при остановке на статичном экране (слайс A). Убрать, когда upstream даст таймаут; см. `vendor/scap/RCDESK-PATCH.md` |
-| x11rb 0.13.2 (damage, randr, xfixes, xtest) | host (Linux) | X11 GetImage-захват, RandR-дисплеи, DAMAGE, курсор и последующий ввод; версия уже в графе через enigo/arboard, дополнительная native-зависимость не нужна |
+| x11rb 0.13.2 (damage, randr, xfixes, xtest) | host (Linux) | X11 GetImage-захват, RandR-дисплеи, DAMAGE и курсор; ввод идёт через x11rb backend enigo (XTest). Версия уже в графе через enigo/arboard, дополнительная native-зависимость не нужна |
 | openh264 0.9 (source) | host | H.264 программный + SIMD-конверсия BGRA→I420 |
 | openh264-sys2 0.9 | host | сырые FFI-типы (`ENCODER_OPTION_BITRATE`, `SBitrateInfo`), которые `openh264` не реэкспортирует — смена битрейта/fps на живом кодере через `Encoder::raw_api` (слайс 2.3). Та же 0.9.9, что уже в графе |
 | clap 4 (derive) | host | CLI |
@@ -992,7 +994,7 @@ AD-3 (сделано): `Authenticated.ad_user` — имя вошедшего (`d
 | base64 0.23 | host | RGBA курсора в JSON |
 | objc2 0.6, objc2-foundation 0.3, objc2-app-kit 0.3 | host (macOS) | NSCursor → NSBitmapImageRep (те же версии, что тянет enigo); фича `NSPasteboard` — счётчик изменений буфера обмена (2.5b, для arboard тоже) |
 | windows 0.61 | host (Windows) | курсор (GetCursorInfo/GetIconInfo/GetDIBits), клавиатура (`SendInput`, `MapVirtualKeyW`), GDI-захват (`BitBlt`, `CreateDIBSection`), проба D3D 11 (`D3D11CreateDevice`; фича Dxgi нужна из-за cfg-гейта), DPI (`SetProcessDpiAwarenessContext`), Media Foundation H.264 MFT (`Win32_Media_MediaFoundation`; `Win32_System_{Com,Ole,Variant}` — COM-инициализация и `VARIANT` для `ICodecAPI::SetValue`; MTA на время жизни кодера — `CoIncrementMTAUsage`), таймер 1 мс на время видеоконвейера (`Win32_Media` — `timeBeginPeriod`/`timeEndPeriod`, V-3, `platform::windows::timer`), буфер обмена (`Win32_System_DataExchange` — `GetClipboardSequenceNumber`, 2.5b), папка «Загрузки» (`Win32_UI_Shell` — `SHGetKnownFolderPath`, 3.4a), полный режим (4.1a): `Win32_System_Services` — SCM, `CreateServiceW`/`StartServiceCtrlDispatcherW`, служба SYSTEM `rcdesk`; `Win32_System_RemoteDesktop` — `WTSGetActiveConsoleSessionId`, активная консольная сессия для помощника; `Win32_System_JobObjects` — Job с `KILL_ON_JOB_CLOSE`, помощник не переживает службу; `Win32_Security_Authorization` — SDDL и `SetNamedSecurityInfoW`, защищённый DACL (SYSTEM + Administrators) на `%ProgramData%\rcdesk`. Та же версия, что у windows-capture; Wake-on-LAN (W2): `Win32_NetworkManagement_IpHelper` — `GetAdaptersAddresses`, `Win32_NetworkManagement_Ndis` — `IF_OPER_STATUS` в `IP_ADAPTER_ADDRESSES_LH`, `Win32_Networking_WinSock` — `SOCKET_ADDRESS`/`SOCKADDR_IN` (`platform::windows::netifs`) |
-| enigo 0.6 | host (macOS/Windows) | инъекция ввода: macOS — `raw()` = CGKeyCode; Windows — только мышь/колесо (`raw()` не принимает E0-префикс, клавиши идут через свой `SendInput`); `main_display()` для масштаба координат |
+| enigo 0.6 | host (macOS/Windows/Linux) | инъекция ввода: macOS — `raw()` = CGKeyCode; Linux — XTest через x11rb backend, `raw()` = X11 keycode (evdev + 8), `text()` = Unicode; Windows — только мышь/колесо (`raw()` не принимает E0-префикс, клавиши идут через свой `SendInput`); `main_display()` для масштаба координат |
 | objc2-core-foundation, objc2-core-video, objc2-core-media, objc2-video-toolbox 0.3 | host (macOS) | VideoToolbox: `VTCompressionSession`, `CVPixelBuffer` (NV12 без конверсии), `CMSampleBuffer`/`CMBlockBuffer` (AVCC → Annex-B), CF-словари свойств, `CVPixelBufferPool` — пул IOSurface-буферов на вход кодера (слайс F3). Минимальные фичи, без objc2-классов; сидят на тех же objc2 0.6 / core-foundation 0.3, что enigo |
 | arboard 3.7 (default-features = false) | host (macOS/Windows) | текст буфера обмена (2.5); изменения — по счётчику ОС (NSPasteboard changeCount / GetClipboardSequenceNumber); список скопированных файлов `get().file_list()` для скачивания с хоста (3.4c) |
 | tray-icon 0.26 (default-features = false) | host (macOS/Windows) | трей/меню-бар `rcdesk-agent` (2.6c): иконка + меню через реэкспорт `tray_icon::menu` (`muda`, без отдельной зависимости). Без winit/tao — свой минимальный цикл событий (`platform::{macos,windows}::event_loop`) |

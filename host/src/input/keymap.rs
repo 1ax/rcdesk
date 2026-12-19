@@ -2,14 +2,15 @@
 //! e.g. `"KeyA"`, `"ArrowLeft"`) to the platform's raw keycode for
 //! `enigo::Keyboard::raw` (see `docs/host-libs-api-notes.md`'s `enigo`
 //! section and ARCHITECTURE.md §7): on macOS this is a `kVK_*` CGKeyCode, on
-//! Windows a PS/2 Scan Code Set 1 scancode. Layout (which character a key
+//! Windows a PS/2 Scan Code Set 1 scancode, and on Linux an X11 keycode
+//! (Linux evdev keycode + 8). Layout (which character a key
 //! produces) is not this module's concern -- `raw` sends the physical key,
 //! and the OS applies whatever layout is active, exactly like a physical
 //! keyboard would.
 
 /// Translates a `KeyboardEvent.code` string to the current platform's raw
 /// keycode. `None` for codes with no mapping on this platform (including
-/// every code, always, on platforms other than macOS/Windows).
+/// every code, always, on platforms other than macOS/Windows/Linux).
 pub fn to_keycode(code: &str) -> Option<u16> {
     platform::to_keycode(code)
 }
@@ -333,7 +334,159 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+mod platform {
+    /// X11 keycodes are Linux evdev keycodes + 8. The evdev values are the
+    /// standard `KEY_*` constants from `linux/input-event-codes.h`.
+    pub(super) fn to_keycode(code: &str) -> Option<u16> {
+        Some(match code {
+            "Escape" => 9,
+            "Digit1" => 10,
+            "Digit2" => 11,
+            "Digit3" => 12,
+            "Digit4" => 13,
+            "Digit5" => 14,
+            "Digit6" => 15,
+            "Digit7" => 16,
+            "Digit8" => 17,
+            "Digit9" => 18,
+            "Digit0" => 19,
+            "Minus" => 20,
+            "Equal" => 21,
+            "Backspace" => 22,
+            "Tab" => 23,
+            "KeyQ" => 24,
+            "KeyW" => 25,
+            "KeyE" => 26,
+            "KeyR" => 27,
+            "KeyT" => 28,
+            "KeyY" => 29,
+            "KeyU" => 30,
+            "KeyI" => 31,
+            "KeyO" => 32,
+            "KeyP" => 33,
+            "BracketLeft" => 34,
+            "BracketRight" => 35,
+            "Enter" => 36,
+            "ControlLeft" => 37,
+            "KeyA" => 38,
+            "KeyS" => 39,
+            "KeyD" => 40,
+            "KeyF" => 41,
+            "KeyG" => 42,
+            "KeyH" => 43,
+            "KeyJ" => 44,
+            "KeyK" => 45,
+            "KeyL" => 46,
+            "Semicolon" => 47,
+            "Quote" => 48,
+            "Backquote" => 49,
+            "ShiftLeft" => 50,
+            "Backslash" => 51,
+            "KeyZ" => 52,
+            "KeyX" => 53,
+            "KeyC" => 54,
+            "KeyV" => 55,
+            "KeyB" => 56,
+            "KeyN" => 57,
+            "KeyM" => 58,
+            "Comma" => 59,
+            "Period" => 60,
+            "Slash" => 61,
+            "ShiftRight" => 62,
+            "NumpadMultiply" => 63,
+            "AltLeft" => 64,
+            "Space" => 65,
+            "CapsLock" => 66,
+            "F1" => 67,
+            "F2" => 68,
+            "F3" => 69,
+            "F4" => 70,
+            "F5" => 71,
+            "F6" => 72,
+            "F7" => 73,
+            "F8" => 74,
+            "F9" => 75,
+            "F10" => 76,
+            "NumLock" => 77,
+            "ScrollLock" => 78,
+            "Numpad7" => 79,
+            "Numpad8" => 80,
+            "Numpad9" => 81,
+            "NumpadSubtract" => 82,
+            "Numpad4" => 83,
+            "Numpad5" => 84,
+            "Numpad6" => 85,
+            "NumpadAdd" => 86,
+            "Numpad1" => 87,
+            "Numpad2" => 88,
+            "Numpad3" => 89,
+            "Numpad0" => 90,
+            "NumpadDecimal" => 91,
+            "IntlBackslash" => 94,
+            "F11" => 95,
+            "F12" => 96,
+            "NumpadEnter" => 104,
+            "ControlRight" => 105,
+            "NumpadDivide" => 106,
+            "PrintScreen" => 107,
+            "AltRight" => 108,
+            "Home" => 110,
+            "ArrowUp" => 111,
+            "PageUp" => 112,
+            "ArrowLeft" => 113,
+            "ArrowRight" => 114,
+            "End" => 115,
+            "ArrowDown" => 116,
+            "PageDown" => 117,
+            "Insert" => 118,
+            "Delete" => 119,
+            "NumpadEqual" => 125,
+            "Pause" => 127,
+            "MetaLeft" => 133,
+            "MetaRight" => 134,
+            "ContextMenu" => 135,
+            "F13" => 191,
+            "F14" => 192,
+            "F15" => 193,
+            "F16" => 194,
+            "F17" => 195,
+            "F18" => 196,
+            "F19" => 197,
+            "F20" => 198,
+            "F21" => 199,
+            "F22" => 200,
+            "F23" => 201,
+            "F24" => 202,
+            _ => return None,
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::to_keycode;
+
+        #[test]
+        fn maps_the_spot_checked_keys() {
+            assert_eq!(to_keycode("KeyA"), Some(38));
+            assert_eq!(to_keycode("Enter"), Some(36));
+            assert_eq!(to_keycode("Escape"), Some(9));
+            assert_eq!(to_keycode("ArrowLeft"), Some(113));
+            assert_eq!(to_keycode("Numpad1"), Some(87));
+            assert_eq!(to_keycode("ControlLeft"), Some(37));
+            assert_eq!(to_keycode("ControlRight"), Some(105));
+            assert_eq!(to_keycode("MetaLeft"), Some(133));
+            assert_eq!(to_keycode("Delete"), Some(119));
+        }
+
+        #[test]
+        fn unknown_code_maps_to_none() {
+            assert_eq!(to_keycode("Unknown"), None);
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod platform {
     /// No real `Injector` backend exists on this platform (see
     /// `crate::input::NoopInjector`), so there's nothing meaningful to map

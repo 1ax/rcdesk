@@ -5263,3 +5263,14 @@ Release, 120 кадров 1440×900: GetImage avg 7,837 мс / p95 10,884; BGRA 
 Живой сеанс через изолированный новый сервер на VPS, SSH tunnel и локальный Chromium: реальный XFCE в браузере, control/input/pointer/file открыты, RR подтвердил видео, console errors=0; `--no-input` корректно включил view-only. Resize 1440×900 → 1280×720 → 1440×900 пересоздал pipeline/encoder оба раза; disconnect → reconnect из списка успешен. Production не менялся: старый сервер закономерно отвечает новому хосту `invalid message` из-за неизвестного `linux`, поэтому выпуск — сначала server/web, затем host.
 
 Гейты macOS и Ubuntu: fmt, clippy workspace/all-targets `-D warnings`, workspace tests ok; web check, 665 tests, build ok. Временные unit-ы, tunnel, Vite и Playwright закрыты, экран возвращён в 1440×900.
+
+
+## Linux L3 — XTest-ввод и keymap (2026-12-20)
+
+Linux использует существующий `EnigoInjector` и `enigo 0.6.1` (x11rb/XTest); `build_real_injector` создаёт реальный ввод. В `host/src/input/keymap.rs` добавлена таблица W3C code → X11 keycode (`evdev + 8`): ANSI, модификаторы, навигация, F1–F24, numpad, PrintScreen/ScrollLock/Pause/ContextMenu. Unicode идёт через `enigo.text()`, release-all — через существующий `InputRouter`.
+
+Спайк на XFCE: движение/клик/Ctrl+A, Unicode `Hello Привет 123`; при `setxkbmap ru` физические KeyA/KeyJ дали `ф`/`о`. Полный Chrome → WebRTC → Linux сеанс: мышь, колесо, английский и русский ввод, Shift/Ctrl/Backspace/Enter, `Text` с `Привет 🌍` (emoji отображается квадратом из-за глифа на VPS). Disconnect с зажатыми Shift+ЛКМ, reconnect и ввод строчной `a` подтвердили release-all. Console errors=0. Cmd→Ctrl для Linux остаётся выключен существующим web-правилом/тестом.
+
+Safari 27.2 не проверен: `safaridriver` завершил создание automation session таймаутом. Временные Chrome, сервер, хост, tunnel, Vite, safaridriver и Playwright остановлены; раскладка `us`. Инструкция пользователя не затронута: Linux-пакет ещё не выпускается.
+
+Гейты: fmt и clippy workspace/all-targets `-D warnings` зелёные на macOS и Ubuntu; workspace tests: macOS host `680 passed; 0 failed; 4 ignored`, Ubuntu host `638 passed; 0 failed; 1 ignored`, proto `121`, server `254` + bin `6` + signaling `118` на обеих ОС. Web check, `665 passed`, build зелёные.
