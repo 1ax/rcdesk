@@ -17,7 +17,7 @@ use crate::cursor::{CursorSource, PositionSource};
 use crate::device::DeviceStore;
 use crate::encode::EncoderKind;
 use crate::input::Injector;
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 use crate::input::NoopInjector;
 use crate::platform;
 use crate::signaling::{
@@ -26,9 +26,8 @@ use crate::signaling::{
 };
 use crate::transport::SessionConfig;
 
-/// Which screen-capture backend to use on Windows. No effect on
-/// macOS/other (there is only `scap`/synthetic there) beyond `Gdi` being
-/// rejected -- see `build_screen_source`.
+/// Which screen-capture backend to use. `auto` selects WGC/GDI on Windows
+/// and X11 on Linux; unsupported explicit choices are rejected.
 #[derive(Clone, Copy, ValueEnum)]
 pub enum CaptureBackend {
     /// Windows Graphics Capture (`scap`) if the video driver reports
@@ -41,6 +40,8 @@ pub enum CaptureBackend {
     /// Force GDI (`BitBlt`): works on any driver/VM, higher CPU cost, no
     /// "yellow border" capture indicator.
     Gdi,
+    /// X11 GetImage + DAMAGE on Linux.
+    X11,
 }
 
 /// Which H.264 encoder backend to use.
@@ -79,7 +80,7 @@ impl EncoderBackend {
 /// report), `None` picks `capture::default_display` out of
 /// `capture::list_displays()` (propagating a `list_displays` error, e.g. no
 /// screen-recording permission, as-is) and logs which display was picked.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub fn resolve_display(display: Option<u32>) -> anyhow::Result<u32> {
     if let Some(id) = display {
         return Ok(id);
@@ -111,6 +112,7 @@ pub fn build_screen_source(
         CaptureBackend::Wgc => true,
         CaptureBackend::Gdi => false,
         CaptureBackend::Auto => crate::platform::windows::d3d::wgc_supported(),
+        CaptureBackend::X11 => anyhow::bail!("--capture x11 is available only on Linux"),
     };
     if use_wgc {
         tracing::info!(backend = "wgc", "screen capture backend");
@@ -136,6 +138,7 @@ pub fn build_screen_source(
         CaptureBackend::Gdi => Err(anyhow::anyhow!(
             "--capture gdi is a Windows-only fallback, not supported on macOS"
         )),
+        CaptureBackend::X11 => Err(anyhow::anyhow!("--capture x11 is available only on Linux")),
         CaptureBackend::Auto | CaptureBackend::Wgc => {
             let display = Some(resolve_display(display)?);
             Ok(Box::new(capture::scap::ScapSource::new(
@@ -147,7 +150,26 @@ pub fn build_screen_source(
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+pub fn build_screen_source(
+    display: Option<u32>,
+    fps: u32,
+    backend: CaptureBackend,
+    _exclude_windows: &[u32],
+) -> anyhow::Result<Box<dyn FrameSource>> {
+    match backend {
+        CaptureBackend::Auto | CaptureBackend::X11 => {
+            let display = Some(resolve_display(display)?);
+            tracing::info!(backend = "x11", "screen capture backend");
+            Ok(Box::new(capture::x11::X11Source::new(display, fps)?))
+        }
+        CaptureBackend::Wgc | CaptureBackend::Gdi => Err(anyhow::anyhow!(
+            "this capture backend is available only on Windows"
+        )),
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn build_screen_source(
     _display: Option<u32>,
     _fps: u32,
@@ -168,7 +190,12 @@ pub fn build_real_injector() -> anyhow::Result<Box<dyn Injector>> {
     Ok(Box::new(crate::input::enigo::EnigoInjector::new()?))
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+pub fn build_real_injector() -> anyhow::Result<Box<dyn Injector>> {
+    Err(anyhow::anyhow!("ввод для Linux пока не реализован"))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn build_real_injector() -> anyhow::Result<Box<dyn Injector>> {
     Ok(Box::new(NoopInjector::new()))
 }

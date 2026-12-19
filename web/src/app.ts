@@ -992,7 +992,7 @@ export function mount(root: Element | null): void {
       if (msg.type === "host_info") {
         hostOs = msg.os;
         hostVersion = msg.version ?? null;
-        softKeyboard.setHostOs(hostOs === "other" ? null : hostOs);
+        softKeyboard.setHostOs(hostOs === "macos" || hostOs === "windows" ? hostOs : null);
         updateCmdAsCtrlVisibility();
         filesPanel.onHostInfo(msg.files_enabled);
         curtain = curtainOnHostInfo(curtain, msg.curtain_available);

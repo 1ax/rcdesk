@@ -62,7 +62,7 @@ pub struct OwnedDevice {
     pub alias: Option<String>,
     pub added_at: i64,
     pub last_seen_at: i64,
-    /// D92: ОС хоста (`"macos"|"windows"|"other"`), `None` — неизвестна.
+    /// D92: ОС хоста (`"macos"|"windows"|"linux"|"other"`), `None` — неизвестна.
     pub host_os: Option<String>,
     /// VM-5: личный флаг «режим просмотра» пары (владелец, устройство).
     pub view_only: bool,

@@ -713,6 +713,7 @@ fn host_os_to_str(os: HostOs) -> &'static str {
     match os {
         HostOs::Macos => "macos",
         HostOs::Windows => "windows",
+        HostOs::Linux => "linux",
         HostOs::Other => "other",
     }
 }
@@ -722,6 +723,7 @@ fn host_os_from_str(s: &str) -> Option<HostOs> {
     match s {
         "macos" => Some(HostOs::Macos),
         "windows" => Some(HostOs::Windows),
+        "linux" => Some(HostOs::Linux),
         "other" => Some(HostOs::Other),
         _ => None,
     }

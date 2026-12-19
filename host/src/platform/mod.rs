@@ -220,7 +220,12 @@ pub fn host_os() -> proto::control::HostOs {
     proto::control::HostOs::Windows
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+pub fn host_os() -> proto::control::HostOs {
+    proto::control::HostOs::Linux
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn host_os() -> proto::control::HostOs {
     proto::control::HostOs::Other
 }
@@ -266,7 +271,13 @@ mod tests {
         assert_eq!(host_os(), proto::control::HostOs::Windows);
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn host_os_is_linux_on_linux() {
+        assert_eq!(host_os(), proto::control::HostOs::Linux);
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     #[test]
     fn host_os_is_other_elsewhere() {
         assert_eq!(host_os(), proto::control::HostOs::Other);

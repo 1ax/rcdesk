@@ -42,15 +42,14 @@ pub enum QualityPreset {
 /// to Ctrl (`web/src/keyRemap.ts`'s `cmdAsCtrlApplies`: a Mac client talking
 /// to a Windows host, where the physical Cmd key would otherwise arrive as
 /// the Windows key -- see that module's doc comment for the full story).
-/// `Other` covers every non-macOS, non-Windows target (only relevant to
-/// `cargo test --workspace` on CI's `ubuntu-latest` job -- `rcdesk-agent`
-/// itself only ships for macOS/Windows).
+/// `Linux` identifies Linux hosts; `Other` covers the remaining targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum HostOs {
     Macos,
     Windows,
+    Linux,
     Other,
 }
 

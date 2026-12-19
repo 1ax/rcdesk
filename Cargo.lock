@@ -2996,6 +2996,7 @@ dependencies = [
  "windows 0.61.3",
  "windows-capture",
  "winresource",
+ "x11rb",
 ]
 
 [[package]]

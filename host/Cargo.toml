@@ -193,6 +193,10 @@ windows = { version = "0.61", features = [
 # accepted, separate crate family, not a duplicate of the same crate.
 arboard = { version = "3.6", default-features = false }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# X11-спайк: тот же x11rb, что уже тянут enigo/arboard; без новой версии в графе.
+x11rb = { version = "0.13.2", features = ["damage", "randr", "xfixes", "xtest"] }
+
 [target.'cfg(unix)'.dependencies]
 # geteuid() для роли полного режима и отказа `fullmode install` без прав (D51);
 # getifaddrs() для Wake-on-LAN (platform::unix_netifs, слайс W). Уже есть в

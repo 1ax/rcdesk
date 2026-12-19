@@ -5245,3 +5245,21 @@ debug), `0d734d1` выпуск 0.4.7. COMPAX обновлён из сеанса 
 ## Тексты установщика (2026-11-24)
 
 `a1b4a6d` пояснение страницы «Сервер», `ff8714e` тире. Проверено на COMPAX (Inno, рус, 100 %). Подробности — в голове.
+
+
+---
+
+## Linux L0 — Ubuntu/X11 capture-спайк (2026-12-19)
+
+Стенд `2.135.186.120`: Ubuntu 24.04.4, XFCE 4.18 в TigerVNC, 1440×900, 3 vCPU AMD EPYC Milan. Установлены Rust 1.98.1 и X11 development-пакеты. План, разведка и команды — `docs/linux-support-plan.md`; спайк — `host/examples/x11_capture_spike.rs`, чистый Rust `x11rb 0.13.2` (уже был в графе через enigo/arboard).
+
+Release, 120 кадров 1440×900: GetImage avg 7,837 мс / p95 10,884; BGRA avg 6,363 / p95 7,179; total avg 14,355 / p95 17,913; burst 69,7 fps. XFIXES: курсор 24×24, позиция/hotspot получены. Stop ожидания DAMAGE: 102,088 мс при цели ≤250 мс. Три переподключения успешны. Во втором прогоне (180 кадров) живые переходы 1440×900 → 1280×720 → 1440×900 прошли без ошибок; total avg 11,804 мс, burst 84,7 fps. Первый BGRA-кадр визуально проверен. Решение: первый production-бэкенд — X11 GetImage + DAMAGE + XFIXES; PipeWire/Portal — отдельный следующий бэкенд для Wayland.
+
+
+## Linux L2 — X11 `FrameSource` и первый живой сеанс (2026-12-19)
+
+`host/src/capture/x11.rs`: RandR displays, GetImage → BGRA (24/32-bit, endianness/stride), DAMAGE NonEmpty, FPS hint, stop, geometry poll. Добавлены `HostOs::Linux`, серверная строка `linux`, TS-типы и web-обработка. `list-displays`: id 58, VNC-0, 1440×900. Bench 5 с на статичном XFCE: captured=1, encoded=7 (keyframe repeats), dropped=0, capture→encode avg 39,82 мс / p95 94,40 мс.
+
+Живой сеанс через изолированный новый сервер на VPS, SSH tunnel и локальный Chromium: реальный XFCE в браузере, control/input/pointer/file открыты, RR подтвердил видео, console errors=0; `--no-input` корректно включил view-only. Resize 1440×900 → 1280×720 → 1440×900 пересоздал pipeline/encoder оба раза; disconnect → reconnect из списка успешен. Production не менялся: старый сервер закономерно отвечает новому хосту `invalid message` из-за неизвестного `linux`, поэтому выпуск — сначала server/web, затем host.
+
+Гейты macOS и Ubuntu: fmt, clippy workspace/all-targets `-D warnings`, workspace tests ok; web check, 665 tests, build ok. Временные unit-ы, tunnel, Vite и Playwright закрыты, экран возвращён в 1440×900.

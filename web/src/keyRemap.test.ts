@@ -56,6 +56,7 @@ describe("cmdAsCtrlApplies", () => {
   });
 
   it("does not apply for an unknown ('other') host", () => {
+    expect(cmdAsCtrlApplies(true, "linux")).toBe(false);
     expect(cmdAsCtrlApplies(true, "other")).toBe(false);
   });
 

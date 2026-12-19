@@ -50,10 +50,8 @@ enum Command {
         /// Optional path to dump the raw Annex-B stream to.
         #[arg(long)]
         dump: Option<PathBuf>,
-        /// Windows only: which screen-capture backend to use. `auto` picks
-        /// Windows Graphics Capture when the video driver reports Direct3D
-        /// 11 support, GDI otherwise; `gdi`/`wgc` force one or the other.
-        /// Ignored (and ignored by `--synthetic`) on other platforms.
+        /// Capture backend: `auto` picks WGC/GDI on Windows and X11 on Linux;
+        /// `x11` forces X11. Ignored with `--synthetic`.
         #[arg(long, value_enum, default_value_t = CaptureBackend::Auto)]
         capture: CaptureBackend,
         /// Which H.264 encoder backend to use. `auto` picks the platform's
@@ -114,10 +112,8 @@ enum Command {
         /// before/after measurements.
         #[arg(long)]
         no_adapt: bool,
-        /// Windows only: which screen-capture backend to use. `auto` picks
-        /// Windows Graphics Capture when the video driver reports Direct3D
-        /// 11 support, GDI otherwise; `gdi`/`wgc` force one or the other.
-        /// Ignored (and ignored by `--synthetic`) on other platforms.
+        /// Capture backend: `auto` picks WGC/GDI on Windows and X11 on Linux;
+        /// `x11` forces X11. Ignored with `--synthetic`.
         #[arg(long, value_enum, default_value_t = CaptureBackend::Auto)]
         capture: CaptureBackend,
         /// Which H.264 encoder backend to use. `auto` picks the platform's

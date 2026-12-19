@@ -1,5 +1,5 @@
 pub(super) fn name() -> &'static str {
-    "other"
+    std::env::consts::OS
 }
 
 /// No autostart mechanism on this platform -- only macOS/Windows ship

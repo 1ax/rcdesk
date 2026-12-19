@@ -15,10 +15,13 @@ pub mod scap;
 #[cfg(target_os = "windows")]
 pub mod gdi;
 
+#[cfg(target_os = "linux")]
+pub mod x11;
+
 /// A single raw (unencoded) video frame captured from a source.
 ///
 /// `Nv12` is what `scap` hands us on macOS (biplanar 4:2:0, Y + interleaved
-/// CbCr). `Bgra` is what `scap` hands us on Windows (packed BGRA8).
+/// CbCr). `Bgra` is used by Windows and X11 (packed BGRA8).
 #[derive(Debug, Clone)]
 pub enum RawFrame {
     Nv12 {
@@ -127,7 +130,7 @@ pub enum CaptureError {
     Stopped,
 }
 
-/// Lists capturable displays via `scap`. Requires screen-recording
+/// Lists capturable displays. The macOS implementation uses `scap` and requires screen-recording
 /// permission to be granted already: this never prompts (there is nobody to
 /// click the dialog on a headless/CI/terminal session), it just reports the
 /// permission is missing.
@@ -167,7 +170,12 @@ pub fn list_displays() -> Result<Vec<DisplayInfo>, CaptureError> {
     crate::platform::windows::monitors::list()
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+pub fn list_displays() -> Result<Vec<DisplayInfo>, CaptureError> {
+    x11::list_displays()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn list_displays() -> Result<Vec<DisplayInfo>, CaptureError> {
     Err(CaptureError::Unsupported)
 }
