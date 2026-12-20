@@ -244,8 +244,32 @@ pub fn generate_linux_unit(host: &Path) -> String {
     )
 }
 
+pub fn generate_linux_unit_with_display(
+    host: &Path,
+    display: Option<&str>,
+    xauthority: Option<&str>,
+) -> String {
+    let mut environment = String::new();
+    for (name, value) in [("DISPLAY", display), ("XAUTHORITY", xauthority)] {
+        if let Some(value) = value {
+            let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+            environment.push_str(&format!("Environment=\"{name}={escaped}\"\n"));
+        }
+    }
+    generate_linux_unit(host).replacen(
+        "[Service]\nType=simple\n",
+        &format!("[Service]\nType=simple\n{environment}"),
+        1,
+    )
+}
+
 pub fn linux_unit_matches(unit: &str, host: &Path) -> bool {
-    unit == generate_linux_unit(host)
+    let expected = generate_linux_unit(host);
+    let exec_start = expected
+        .lines()
+        .find(|line| line.starts_with("ExecStart="))
+        .unwrap();
+    unit.lines().any(|line| line == exec_start)
 }
 
 // --- Windows: HKCU Run value -------------------------------------------
@@ -428,6 +452,30 @@ mod tests {
             &unit,
             Path::new("/usr/bin/rcdesk-host")
         ));
+    }
+
+    #[test]
+    fn linux_unit_preserves_gui_environment_for_future_logins() {
+        let unit = generate_linux_unit_with_display(
+            Path::new("/usr/bin/rcdesk-host"),
+            Some(":0"),
+            Some("/home/user/.Xauthority"),
+        );
+        assert!(unit.contains("Environment=\"DISPLAY=:0\""));
+        assert!(unit.contains("Environment=\"XAUTHORITY=/home/user/.Xauthority\""));
+        assert!(linux_unit_matches(&unit, Path::new("/usr/bin/rcdesk-host")));
+        assert!(!linux_unit_matches(&unit, Path::new("/usr/bin/other-host")));
+    }
+
+    #[test]
+    fn linux_unit_escapes_gui_environment() {
+        let unit = generate_linux_unit_with_display(
+            Path::new("/usr/bin/rcdesk-host"),
+            Some(":0\\\""),
+            None,
+        );
+        assert!(unit.contains("Environment=\"DISPLAY=:0\\\\\\\"\""));
+        assert!(!unit.contains("Environment=\"XAUTHORITY="));
     }
 
     #[test]

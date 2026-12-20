@@ -698,11 +698,13 @@ GDI пересоздаёт DC/DIB, сбой `BitBlt` при переключен
 at login» или `rcdesk-host autostart on`. `launchctl` не вызывается: файл
 только пишется/удаляется, эффект — со следующего входа. На Linux без трея
 `platform::linux::autostart` пишет `~/.config/systemd/user/rcdesk.service` с
-`ExecStart=<rcdesk-host> serve --server wss://rcdesk.app/ws` и вызывает
-`systemctl --user daemon-reload` + `enable --now`; `off` — `disable --now`.
-Команды on/restore требуют `DISPLAY`/`WAYLAND_DISPLAY` и `XDG_RUNTIME_DIR`,
-поэтому запускаются из GUI-сессии с пользовательской шиной. Пакет также
-ставит `/usr/lib/systemd/user/rcdesk.service`; автозапуск по умолчанию выключен.
+`ExecStart=<rcdesk-host> serve --server wss://rcdesk.app/ws`, сохраняет текущие
+`DISPLAY`/`XAUTHORITY` в `Environment=` (новый user-manager после повторного
+GUI-входа может их не иметь) и вызывает `systemctl --user daemon-reload` +
+`enable --now`; `off` — `disable --now`. Команды on/restore требуют
+`DISPLAY`/`WAYLAND_DISPLAY` и `XDG_RUNTIME_DIR`, поэтому запускаются из
+GUI-сессии с пользовательской шиной. Пакет также ставит
+`/usr/lib/systemd/user/rcdesk.service`; автозапуск по умолчанию выключен.
 
 Полный режим macOS (D51, решения владельца 2026-10-21): один системный LaunchAgent
 `/Library/LaunchAgents/app.rcdesk.agent.plist` (`LimitLoadToSessionType = [Aqua, LoginWindow]`,

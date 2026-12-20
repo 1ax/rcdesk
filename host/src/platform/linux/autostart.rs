@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::agent::autostart::{generate_linux_unit, linux_unit_matches, LINUX_UNIT_NAME};
+use crate::agent::autostart::{
+    generate_linux_unit_with_display, linux_unit_matches, LINUX_UNIT_NAME,
+};
 use anyhow::{bail, Context};
 
 fn unit_dir() -> PathBuf {
@@ -44,8 +46,13 @@ pub fn enable(host: &Path) -> anyhow::Result<()> {
     require_gui_session()?;
     let path = unit_path();
     crate::agent::paths::make_private_dir(path.parent().unwrap())?;
-    std::fs::write(&path, generate_linux_unit(host))
-        .with_context(|| format!("failed to write {}", path.display()))?;
+    let display = std::env::var("DISPLAY").ok();
+    let xauthority = std::env::var("XAUTHORITY").ok();
+    std::fs::write(
+        &path,
+        generate_linux_unit_with_display(host, display.as_deref(), xauthority.as_deref()),
+    )
+    .with_context(|| format!("failed to write {}", path.display()))?;
     systemctl(&["daemon-reload"])?;
     systemctl(&["enable", "--now", LINUX_UNIT_NAME])
 }

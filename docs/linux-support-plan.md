@@ -147,6 +147,15 @@ DISPLAY=:1 XAUTHORITY=/home/antigravity/.Xauthority \
 4. Проверить reboot → GUI login → autostart → подключение, а также обновление через `.deb`.
 5. Записать fps, битрейт и задержку capture→encode на реальном VPS в `SLICES_LOG.md`; сравнить с существующими платформами перед оптимизациями.
 
+### Результат этапа 6, 2026-12-20
+
+- Для обычной GUI-приёмки включён LightDM с автоматическим входом `antigravity` в XFCE на `DISPLAY=:0`: logind регистрирует активную локальную X11 user-сессию, доступны `/run/user/1000` и пользовательский systemd. Проверены reboot → GUI login → enabled/active host → регистрация → подключение, а также обновление установленного `.deb` через `--reinstall`.
+- В живом Chrome подтверждены `text/uri-list` → кнопка «Скачать (1)» → файл с правильным содержимым, текстовый clipboard в обе стороны, Unicode `Hello Привет 123`, upload в настроенный `$HOME/Downloads`, reconnect и смена 1024×768 → 1280×720 → 1440×900. Ошибок консоли нет. Safari 27.2 снова не проверен: `safaridriver` не создал automation session за 30 секунд.
+- От обычного пользователя `systemd-inhibit` получает `sleep:idle` block lock и из контекста GUI-сессии, и из user unit. Во время удалённого сеанса lock принадлежит `rcdesk`, после disconnect снимается.
+- Lock сделал видео чёрным, activate/unlock вернул изображение без перезапуска host. Logout завершил видео по закрытию X11, но повторный GUI login выявил ошибку: новый user-manager запускал unit без `DISPLAY`. `autostart on/restore` теперь сохраняет `DISPLAY` и `XAUTHORITY` в unit; на обновлённом `.deb` повторный вход, захват и inhibit прошли успешно. PipeWire на стенде не установлен и X11-бэкенд его не использует, поэтому проверка перезапуска PipeWire неприменима.
+- Динамический терминал 1440×900: Chrome 30 FPS, 0,5 Мбит/с, RTT 171–174 мс, loss=0; пятисекундные окна host — 145–151 captured, 145–150 encoded, 420–481 кбит/с, encode avg 27,0–29,6 мс. `bench --seconds 5 --fps 30` на динамическом экране: captured=151, encoded=148, dropped=0, 29,52 FPS, 2407,2 кбит/с, capture→encode avg 42,90 мс / p95 56,96 мс. Это лучше прежнего нагрузочного Windows-замера COMPAX 1080p (18,7 FPS в спайке кодера); аппаратных оптимизаций на основании разных стендов не делаем.
+- Гейты macOS/Ubuntu: fmt, clippy workspace/all-targets `-D warnings`, workspace tests зелёные. Host: macOS `690 passed; 4 ignored`, Ubuntu `656 passed; 1 ignored`; proto `123`, server `254` + bin `6` + signaling `118` на обеих ОС. Web check, `670 passed`, build зелёные.
+
 ## Отдельные поздние этапы
 
 - Трей и штатное самообновление Linux-агента.

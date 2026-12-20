@@ -11,7 +11,7 @@ rcdesk-host autostart status
 journalctl --user -u rcdesk
 ```
 
-`autostart on|restore` создаёт `~/.config/systemd/user/rcdesk.service`, выполняет `systemctl --user daemon-reload` и `enable --now rcdesk.service`. Требуются `DISPLAY` или `WAYLAND_DISPLAY` и доступная пользовательская шина (`XDG_RUNTIME_DIR`). Unit запускает `rcdesk-host serve --server wss://rcdesk.app/ws`; менять сервер можно в `~/.local/share/rcdesk/settings.json`.
+`autostart on|restore` создаёт `~/.config/systemd/user/rcdesk.service`, выполняет `systemctl --user daemon-reload` и `enable --now rcdesk.service`. Требуются `DISPLAY` или `WAYLAND_DISPLAY` и доступная пользовательская шина (`XDG_RUNTIME_DIR`). Для X11 unit сохраняет текущие `DISPLAY` и `XAUTHORITY`, чтобы захват работал и после создания нового user-manager при повторном входе в GUI. Unit запускает `rcdesk-host serve --server wss://rcdesk.app/ws`; менять сервер можно в `~/.local/share/rcdesk/settings.json`.
 
 ```bash
 rcdesk-host autostart off
