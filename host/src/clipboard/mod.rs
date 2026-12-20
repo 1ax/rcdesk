@@ -1,4 +1,4 @@
-//! Clipboard text sync (slice 2.5b): the host watches its own clipboard on
+//! Clipboard text and Linux PNG sync: the host watches its own clipboard on
 //! a dedicated thread -- like `crate::cursor`'s `CursorSource`/`watch`, so a
 //! blocking platform call never stalls the tokio runtime -- and reports
 //! every change to its owner (`crate::signaling`), which sends it down the
@@ -26,9 +26,12 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use sha2::Digest;
 use tokio::sync::mpsc;
 
 pub mod agent_files;
+#[cfg(target_os = "linux")]
+pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(target_os = "windows")]
@@ -37,6 +40,12 @@ pub mod windows;
 /// Clipboard text longer than this (UTF-8 bytes) is never synchronized in
 /// either direction -- dropped with a `warn` giving only the length.
 pub const MAX_CLIPBOARD_BYTES: usize = 200_000;
+
+/// Largest PNG clipboard image transferred in either direction. Images travel
+/// in chunks, so this limit is independent of WebRTC's single-message limit.
+pub const MAX_CLIPBOARD_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+/// Raw bytes in one base64-encoded image chunk.
+pub const CLIPBOARD_IMAGE_CHUNK_BYTES: usize = 512;
 
 /// How often `watch` polls the OS change counter. Cheap (a single integer
 /// read), so 250ms is frequent enough to feel instant without wasting CPU.
@@ -62,8 +71,16 @@ pub trait ClipboardBackend: Send {
     /// image on the clipboard); a genuine platform failure is logged (`warn`,
     /// without any paths) by the implementation before returning `None`.
     fn get_file_list(&mut self) -> Option<Vec<PathBuf>>;
+    /// Reads a PNG-encoded clipboard image. `None` means there is no image.
+    fn get_image(&mut self) -> Option<Vec<u8>> {
+        None
+    }
     /// Writes `text` to the clipboard.
     fn set_text(&mut self, text: &str) -> anyhow::Result<()>;
+    /// Writes a PNG-encoded image to the clipboard.
+    fn set_image(&mut self, _png: &[u8]) -> anyhow::Result<()> {
+        anyhow::bail!("clipboard images are not supported on this platform")
+    }
 }
 
 /// What `ClipboardSync::poll` found on the clipboard.
@@ -71,6 +88,8 @@ pub trait ClipboardBackend: Send {
 pub enum ClipboardEvent {
     /// New clipboard text to send to the client.
     Text(String),
+    /// A PNG-encoded image was copied.
+    Image(Vec<u8>),
     /// Files were copied: offer them for download.
     Files(Vec<PathBuf>),
     /// The clipboard no longer holds the files reported before.
@@ -91,6 +110,8 @@ pub struct ClipboardSync {
     /// (`apply_remote`), used to dedup identical text arriving again from
     /// either direction.
     last_text: Option<String>,
+    /// Hash of the last image sent or applied, used to suppress repeats and echoes.
+    last_image: Option<[u8; 32]>,
     /// Whether file lists are reported (see `set_files_enabled`).
     files_enabled: bool,
     /// Whether the last reported file list is still on the clipboard as far
@@ -114,6 +135,7 @@ impl ClipboardSync {
             backend,
             last_count,
             last_text: None,
+            last_image: None,
             files_enabled: false,
             had_files: false,
             files_revoked: false,
@@ -151,6 +173,7 @@ impl ClipboardSync {
                     // The text of a file copy is never sent, so the same
                     // text copied later must not look like a duplicate.
                     self.last_text = None;
+                    self.last_image = None;
                     return vec![ClipboardEvent::Files(list)];
                 }
                 None if self.had_files => {
@@ -160,6 +183,26 @@ impl ClipboardSync {
                 None => {}
             }
         }
+
+        if let Some(png) = self.backend.get_image() {
+            self.last_text = None;
+            if png.is_empty() || png.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+                tracing::warn!(
+                    len = png.len(),
+                    "clipboard image too large to sync, skipping"
+                );
+                self.last_image = None;
+                return events;
+            }
+            let hash = sha2::Sha256::digest(&png).into();
+            if self.last_image == Some(hash) {
+                return events;
+            }
+            self.last_image = Some(hash);
+            events.push(ClipboardEvent::Image(png));
+            return events;
+        }
+        self.last_image = None;
 
         let Some(text) = self.backend.get_text() else {
             // Something without text (an image, an empty clipboard) replaced
@@ -214,6 +257,7 @@ impl ClipboardSync {
             return;
         }
         self.last_text = Some(text.to_string());
+        self.last_image = None;
         if self.had_files {
             // The write replaced the copied files; tell the client at the
             // next `poll`, which will not see this as a change.
@@ -226,6 +270,76 @@ impl ClipboardSync {
         // too, same as any other write to it.
         self.last_count = self.backend.change_count();
         tracing::info!(len = text.len(), "clipboard text from client applied");
+    }
+
+    /// Applies a complete PNG image received from the client. The change
+    /// counter is re-read after writing so the image is not sent back.
+    pub fn apply_remote_image(&mut self, png: &[u8]) {
+        if png.is_empty() || png.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+            tracing::warn!(
+                len = png.len(),
+                "incoming clipboard image has an invalid size, skipping"
+            );
+            return;
+        }
+        let hash = sha2::Sha256::digest(png).into();
+        if self.last_image == Some(hash) && self.backend.change_count() == self.last_count {
+            tracing::info!(len = png.len(), "clipboard image from client unchanged");
+            return;
+        }
+        if let Err(err) = self.backend.set_image(png) {
+            tracing::warn!(error = %err, "failed to write clipboard image");
+            return;
+        }
+        self.last_text = None;
+        self.last_image = Some(hash);
+        if self.had_files {
+            self.had_files = false;
+            self.files_revoked = true;
+        }
+        self.last_count = self.backend.change_count();
+        tracing::info!(len = png.len(), "clipboard image from client applied");
+    }
+}
+
+pub struct IncomingClipboardImage {
+    id: u32,
+    size: usize,
+    data: Vec<u8>,
+}
+
+impl IncomingClipboardImage {
+    pub fn new(id: u32, size: u32) -> Option<Self> {
+        let size = usize::try_from(size)
+            .ok()
+            .filter(|size| *size > 0 && *size <= MAX_CLIPBOARD_IMAGE_BYTES)?;
+        Some(Self {
+            id,
+            size,
+            data: Vec::with_capacity(size),
+        })
+    }
+
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    pub fn push_base64(&mut self, encoded: &str) -> bool {
+        use base64::Engine as _;
+        let Ok(chunk) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
+            return false;
+        };
+        if chunk.len() > CLIPBOARD_IMAGE_CHUNK_BYTES
+            || self.data.len().saturating_add(chunk.len()) > self.size
+        {
+            return false;
+        }
+        self.data.extend_from_slice(&chunk);
+        true
+    }
+
+    pub fn finish(self) -> Option<Vec<u8>> {
+        (self.data.len() == self.size).then_some(self.data)
     }
 }
 
@@ -302,8 +416,10 @@ pub(crate) struct FakeClipboardBackend {
 struct FakeClipboardState {
     change_count: u64,
     text: Option<String>,
+    image: Option<Vec<u8>>,
     files: Option<Vec<PathBuf>>,
     set_calls: Vec<String>,
+    set_image_calls: Vec<Vec<u8>>,
 }
 
 #[cfg(test)]
@@ -319,6 +435,15 @@ impl FakeClipboardBackend {
         let mut state = self.state.lock().unwrap();
         state.change_count += 1;
         state.text = text.map(str::to_string);
+        state.image = None;
+        state.files = None;
+    }
+
+    pub(crate) fn set_remote_image(&self, png: &[u8]) {
+        let mut state = self.state.lock().unwrap();
+        state.change_count += 1;
+        state.text = None;
+        state.image = Some(png.to_vec());
         state.files = None;
     }
 
@@ -328,12 +453,17 @@ impl FakeClipboardBackend {
         let mut state = self.state.lock().unwrap();
         state.change_count += 1;
         state.text = text.map(str::to_string);
+        state.image = None;
         state.files = Some(files.iter().map(PathBuf::from).collect());
     }
 
     /// Every `text` ever passed to `set_text`, in call order.
     pub(crate) fn set_calls(&self) -> Vec<String> {
         self.state.lock().unwrap().set_calls.clone()
+    }
+
+    pub(crate) fn set_image_calls(&self) -> Vec<Vec<u8>> {
+        self.state.lock().unwrap().set_image_calls.clone()
     }
 }
 
@@ -351,14 +481,29 @@ impl ClipboardBackend for FakeClipboardBackend {
         self.state.lock().unwrap().files.clone()
     }
 
+    fn get_image(&mut self) -> Option<Vec<u8>> {
+        self.state.lock().unwrap().image.clone()
+    }
+
     fn set_text(&mut self, text: &str) -> anyhow::Result<()> {
         let mut state = self.state.lock().unwrap();
         state.files = None;
+        state.image = None;
         state.set_calls.push(text.to_string());
         state.text = Some(text.to_string());
         // Real OSes bump their change counter on any write, including this
         // session's own -- `ClipboardSync::apply_remote` relies on exactly
         // this to avoid echoing its own write back as an incoming change.
+        state.change_count += 1;
+        Ok(())
+    }
+
+    fn set_image(&mut self, png: &[u8]) -> anyhow::Result<()> {
+        let mut state = self.state.lock().unwrap();
+        state.files = None;
+        state.text = None;
+        state.image = Some(png.to_vec());
+        state.set_image_calls.push(png.to_vec());
         state.change_count += 1;
         Ok(())
     }
@@ -657,5 +802,64 @@ mod tests {
             ]
         );
         assert_eq!(sync.poll(), vec![]);
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    #[test]
+    fn host_image_is_reported_once_without_its_text_flavor() {
+        let backend = FakeClipboardBackend::new();
+        let mut sync = ClipboardSync::new(Box::new(backend.clone()));
+        backend.set_remote_image(b"png-one");
+        assert_eq!(
+            sync.poll(),
+            vec![ClipboardEvent::Image(b"png-one".to_vec())]
+        );
+        backend.set_remote_image(b"png-one");
+        assert_eq!(sync.poll(), vec![]);
+    }
+
+    #[test]
+    fn applied_image_does_not_echo_and_is_deduplicated() {
+        let backend = FakeClipboardBackend::new();
+        let mut sync = ClipboardSync::new(Box::new(backend.clone()));
+        sync.apply_remote_image(b"png-two");
+        sync.apply_remote_image(b"png-two");
+        assert_eq!(backend.set_image_calls(), vec![b"png-two".to_vec()]);
+        assert_eq!(sync.poll(), vec![]);
+    }
+
+    #[test]
+    fn oversized_host_image_is_skipped() {
+        let backend = FakeClipboardBackend::new();
+        let mut sync = ClipboardSync::new(Box::new(backend.clone()));
+        backend.set_remote_image(&vec![0; MAX_CLIPBOARD_IMAGE_BYTES + 1]);
+        assert_eq!(sync.poll(), vec![]);
+    }
+
+    #[test]
+    fn chunked_image_round_trip_accepts_multiple_chunks() {
+        let png: Vec<u8> = (0..(CLIPBOARD_IMAGE_CHUNK_BYTES * 2 + 17))
+            .map(|n| (n % 251) as u8)
+            .collect();
+        let mut incoming = IncomingClipboardImage::new(3, png.len() as u32).unwrap();
+        for chunk in png.chunks(CLIPBOARD_IMAGE_CHUNK_BYTES) {
+            use base64::Engine as _;
+            assert!(incoming.push_base64(&base64::engine::general_purpose::STANDARD.encode(chunk)));
+        }
+        assert_eq!(incoming.finish(), Some(png));
+    }
+
+    #[test]
+    fn chunked_image_rejects_bad_base64_overflow_and_short_end() {
+        assert!(IncomingClipboardImage::new(1, 0).is_none());
+        assert!(IncomingClipboardImage::new(1, MAX_CLIPBOARD_IMAGE_BYTES as u32 + 1).is_none());
+        let mut incoming = IncomingClipboardImage::new(1, 10).unwrap();
+        assert!(!incoming.push_base64("not base64"));
+        assert!(!incoming.push_base64("MDAwMDAwMDAwMDA="));
+        assert!(incoming.finish().is_none());
     }
 }

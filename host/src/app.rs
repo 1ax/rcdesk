@@ -11,7 +11,7 @@ use clap::ValueEnum;
 use tokio::sync::{mpsc, watch};
 
 use crate::capture::{self, FrameSource};
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use crate::clipboard::ClipboardBackend;
 use crate::cursor::{CursorSource, PositionSource};
 use crate::device::DeviceStore;
@@ -196,7 +196,7 @@ pub fn build_real_injector() -> anyhow::Result<Box<dyn Injector>> {
 }
 
 /// The real, platform-backed cursor-shape source (see
-/// `crate::cursor::macos`/`::windows`), the same fallback pattern as
+/// `crate::cursor::{macos,windows,linux}`), the same fallback pattern as
 /// `build_real_injector`.
 #[cfg(target_os = "macos")]
 pub fn build_real_cursor_source() -> Box<dyn CursorSource> {
@@ -208,7 +208,12 @@ pub fn build_real_cursor_source() -> Box<dyn CursorSource> {
     Box::new(crate::cursor::windows::WinCursorSource::new())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+pub fn build_real_cursor_source() -> Box<dyn CursorSource> {
+    Box::new(crate::cursor::linux::X11CursorSource::new())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn build_real_cursor_source() -> Box<dyn CursorSource> {
     Box::new(crate::cursor::NoopCursorSource::new())
 }
@@ -224,7 +229,12 @@ pub fn build_real_position_source() -> Box<dyn PositionSource> {
     Box::new(crate::cursor::windows::WinPositionSource::new())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+pub fn build_real_position_source() -> Box<dyn PositionSource> {
+    Box::new(crate::cursor::linux::X11PositionSource::new())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn build_real_position_source() -> Box<dyn PositionSource> {
     Box::new(crate::cursor::NoopPositionSource::new())
 }
@@ -239,6 +249,14 @@ pub fn build_real_position_source() -> Box<dyn PositionSource> {
 #[cfg(target_os = "macos")]
 pub fn build_real_clipboard_backend() -> anyhow::Result<Box<dyn ClipboardBackend>> {
     Ok(Box::new(crate::clipboard::macos::MacClipboardBackend::new()?) as Box<dyn ClipboardBackend>)
+}
+
+#[cfg(target_os = "linux")]
+pub fn build_real_clipboard_backend() -> anyhow::Result<Box<dyn ClipboardBackend>> {
+    Ok(
+        Box::new(crate::clipboard::linux::LinuxClipboardBackend::new()?)
+            as Box<dyn ClipboardBackend>,
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -375,12 +393,16 @@ pub fn build_host_context(opts: &ServeOptions) -> anyhow::Result<HostContext> {
         {
             Some(Box::new(build_real_clipboard_backend) as BuildClipboard)
         }
+        #[cfg(target_os = "linux")]
+        {
+            Some(Box::new(build_real_clipboard_backend) as BuildClipboard)
+        }
         #[cfg(target_os = "windows")]
         {
             let machine_mode = opts.data_dir.is_some();
             Some(Box::new(move || build_real_clipboard_backend(machine_mode)) as BuildClipboard)
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         {
             None
         }

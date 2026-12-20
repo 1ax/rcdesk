@@ -127,11 +127,11 @@ enum Command {
         #[arg(long, hide = true)]
         machine: bool,
     },
-    /// Manage `rcdesk-agent`'s "start at login" registration (a LaunchAgent
-    /// plist on macOS, an `HKCU\...\Run` value on Windows) -- no admin
-    /// rights needed on either OS. Off by default; this and the agent's own
+    /// Manage the host's "start at login" registration (a LaunchAgent
+    /// plist on macOS, an `HKCU\...\Run` value on Windows, a systemd user
+    /// unit on Linux) -- no admin rights needed. Off by default; this and the agent's own
     /// "Start at login" menu item are the only two ways to turn it on. See
-    /// docs/dev-run.md / docs/host-windows.md.
+    /// docs/dev-run.md / docs/host-windows.md / docs/host-linux.md.
     Autostart {
         #[command(subcommand)]
         action: AutostartAction,

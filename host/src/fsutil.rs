@@ -31,6 +31,9 @@ pub(crate) fn write_private_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> 
 /// `umask` cannot strip bits (e.g. group-write of `0660`).
 pub(crate) fn write_atomic_mode(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     if let Some(parent) = path.parent() {
+        #[cfg(target_os = "linux")]
+        crate::agent::paths::make_private_dir(parent)?;
+        #[cfg(not(target_os = "linux"))]
         std::fs::create_dir_all(parent)?;
     }
 

@@ -97,6 +97,10 @@ jobs:
         with:
           name: rcdesk-macos-pkg
           path: dist/macos-pkg
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: rcdesk-linux-deb
+          path: dist/linux
       # upload/download-artifact теряют бит исполнения -- возвращаем до упаковки.
       - name: Упаковать zip
         run: |
@@ -121,7 +125,7 @@ jobs:
           trap 'rm -f "$key_file"' EXIT
           printf '%s\n' "$RELEASE_SIGN_KEY" > "$key_file"
           bash infra/release-manifest.sh "${RELEASE_TAG#v}" "$key_file" . \
-            dist/setup/rcdesk-setup.exe dist/macos-pkg/rcdesk-macos.pkg
+            dist/setup/rcdesk-setup.exe dist/macos-pkg/rcdesk-macos.pkg dist/linux/rcdesk-linux-x86_64.deb
       # Сверка подписи боевыми открытыми ключами (те же, что в update_verify.rs):
       # неверный секрет RELEASE_SIGN_KEY не должен породить релиз, который хост отвергнет.
       - name: Сверить подпись манифеста боевым ключом
@@ -147,5 +151,6 @@ jobs:
         run: |
           gh release create "$RELEASE_TAG" \
             rcdesk-windows-x64.zip rcdesk-macos-arm64.zip dist/setup/rcdesk-setup.exe dist/macos-pkg/rcdesk-macos.pkg \
+            dist/linux/rcdesk-linux-x86_64.deb \
             rcdesk-update.json rcdesk-update.json.sig \
             --title "rcdesk $RELEASE_TAG" --generate-notes

@@ -195,6 +195,8 @@ arboard = { version = "3.6", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 enigo = { workspace = true }
+arboard = { version = "3.6", default-features = false, features = ["image-data"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 # X11-спайк: тот же x11rb, что уже тянут enigo/arboard; без новой версии в графе.
 x11rb = { version = "0.13.2", features = ["damage", "randr", "xfixes", "xtest"] }
 

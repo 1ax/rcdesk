@@ -1,0 +1,10 @@
+Package: rcdesk
+Version: 0.0.0
+Section: net
+Priority: optional
+Architecture: amd64
+Maintainer: rcdesk
+Depends: libc6 (>= 2.34), libgcc-s1, systemd
+Homepage: https://rcdesk.app
+Description: Remote desktop host for Ubuntu
+ Captures the active X11 desktop and provides browser-based remote access.

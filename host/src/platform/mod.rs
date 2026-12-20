@@ -31,9 +31,8 @@ pub use macos::activity;
 /// re-exported under one cfg-free path the same way `event_loop` is above,
 /// so `agent_main`/`rcdesk-host`'s `autostart` CLI subcommand can call
 /// `platform::autostart::{is_enabled,enable,disable}` without their own
-/// per-OS `use`. The `other` (Linux, etc.) implementation always errors --
-/// see its own doc comment -- rather than being absent, so the CLI
-/// subcommand itself doesn't need cfg-gating either.
+/// per-OS `use`. Linux has a systemd user implementation; unsupported targets
+/// retain the `other` error implementation.
 #[cfg(target_os = "macos")]
 pub use macos::autostart;
 /// Окно «Разрешить подключение?» (AD-4, D94): `ask_consent(имя, таймаут)`.
@@ -61,9 +60,13 @@ pub use macos::displays;
 
 /// Будит спящий дисплей при старте сеанса (4.6a). macOS -- реальная
 /// IOKit-ассерция, остальные платформы -- no-op guard (поведение не меняется).
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{autostart, display_wake};
 #[cfg(target_os = "macos")]
 pub use macos::display_wake;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub mod display_wake {
     /// Заглушка: на этой платформе будить нечего.
     pub struct DisplayWakeGuard;
@@ -131,7 +134,7 @@ pub mod desktop {
         false
     }
 }
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use other::autostart;
 #[cfg(target_os = "windows")]
 pub use windows::autostart;

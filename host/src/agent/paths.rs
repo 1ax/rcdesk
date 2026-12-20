@@ -1,13 +1,11 @@
-//! Per-user log/data directories for the tray agent (slice 2.6c),
-//! `ARCHITECTURE.md` §4.1. Env-only (`HOME`/`LOCALAPPDATA`) -- no `dirs`
-//! crate, no new dependency: these two variables are always set on a real
-//! login session on either platform, which is the only place `rcdesk-agent`
-//! runs.
+//! Per-user log/data directories for the host and tray agent.
+//! `ARCHITECTURE.md` §4.1. Env-only (`HOME`/`LOCALAPPDATA`/XDG) -- no `dirs`
+//! crate, no new dependency.
 
 use std::path::PathBuf;
 
 /// `~/Library/Logs/rcdesk/` on macOS, `%LOCALAPPDATA%\rcdesk\logs\` on
-/// Windows.
+/// Windows, `$XDG_STATE_HOME/rcdesk` on Linux.
 pub fn log_dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     {
@@ -17,14 +15,21 @@ pub fn log_dir() -> PathBuf {
     {
         local_app_data().join("rcdesk").join("logs")
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        linux_log_dir(
+            std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
+            std::env::var_os("HOME").map(PathBuf::from),
+        )
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         std::env::temp_dir().join("rcdesk-logs")
     }
 }
 
 /// `~/Library/Application Support/rcdesk/` on macOS, `%LOCALAPPDATA%\rcdesk\`
-/// on Windows.
+/// on Windows, `$XDG_DATA_HOME/rcdesk` on Linux.
 pub fn data_dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     {
@@ -34,7 +39,14 @@ pub fn data_dir() -> PathBuf {
     {
         local_app_data().join("rcdesk")
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        linux_data_dir(
+            std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
+            std::env::var_os("HOME").map(PathBuf::from),
+        )
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         std::env::temp_dir().join("rcdesk-data")
     }
@@ -93,6 +105,32 @@ fn home_dir() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".to_string()))
 }
 
+#[cfg(target_os = "linux")]
+fn linux_data_dir(xdg_data: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    xdg_data
+        .filter(|path| path.is_absolute())
+        .or_else(|| home.map(|path| path.join(".local/share")))
+        .unwrap_or_else(|| PathBuf::from(".local/share"))
+        .join("rcdesk")
+}
+
+#[cfg(target_os = "linux")]
+fn linux_log_dir(xdg_state: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    xdg_state
+        .filter(|path| path.is_absolute())
+        .or_else(|| home.map(|path| path.join(".local/state")))
+        .unwrap_or_else(|| PathBuf::from(".local/state"))
+        .join("rcdesk")
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn make_private_dir(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::create_dir_all(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+}
+
 #[cfg(target_os = "windows")]
 fn local_app_data() -> PathBuf {
     PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string()))
@@ -105,6 +143,33 @@ mod tests {
     #[test]
     fn log_dir_and_data_dir_differ() {
         assert_ne!(log_dir(), data_dir());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_paths_honor_absolute_xdg_dirs() {
+        assert_eq!(
+            linux_data_dir(Some(PathBuf::from("/xdg/data")), None),
+            PathBuf::from("/xdg/data/rcdesk")
+        );
+        assert_eq!(
+            linux_log_dir(Some(PathBuf::from("/xdg/state")), None),
+            PathBuf::from("/xdg/state/rcdesk")
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_paths_fall_back_to_home_and_ignore_relative_xdg_dirs() {
+        let home = Some(PathBuf::from("/home/test"));
+        assert_eq!(
+            linux_data_dir(Some(PathBuf::from("relative")), home.clone()),
+            PathBuf::from("/home/test/.local/share/rcdesk")
+        );
+        assert_eq!(
+            linux_log_dir(None, home),
+            PathBuf::from("/home/test/.local/state/rcdesk")
+        );
     }
 
     #[cfg(target_os = "macos")]

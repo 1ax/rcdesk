@@ -1,6 +1,7 @@
 name: Build host
 
-# Сборка rcdesk-host/rcdesk-agent под Windows и macOS. Reusable: вызывается из
+# Сборка rcdesk-host/rcdesk-agent под Windows и macOS и .deb под Ubuntu x86_64.
+# Reusable: вызывается из
 # deploy.yml (промежуточные сборки -- артефакты Actions) и release.yml (релизы).
 on:
   workflow_call:
@@ -34,6 +35,10 @@ jobs:
             agent_binary: target/release/rcdesk-agent.exe
           - os: macos-latest
             artifact: rcdesk-host-macos-arm64
+            binary: target/release/rcdesk-host
+            agent_binary: target/release/rcdesk-agent
+          - os: ubuntu-latest
+            artifact: rcdesk-host-linux-x86_64
             binary: target/release/rcdesk-host
             agent_binary: target/release/rcdesk-agent
     runs-on: ${{ matrix.os }}
@@ -134,4 +139,20 @@ jobs:
         with:
           name: rcdesk-macos-pkg
           path: pkg-out/rcdesk-macos.pkg
+          if-no-files-found: error
+      - name: Версия хоста из Cargo (Linux)
+        if: runner.os == 'Linux'
+        id: linux_version
+        run: echo "version=$(bash infra/cargo-version.sh Cargo.toml)" >> "$GITHUB_OUTPUT"
+      - name: Собрать и проверить deb
+        if: runner.os == 'Linux'
+        run: |
+          bash installer/linux/build-deb.test.sh
+          bash installer/linux/build-deb.sh target/release "${{ steps.linux_version.outputs.version }}" deb-out
+          dpkg-deb --info deb-out/rcdesk-linux-x86_64.deb
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: runner.os == 'Linux'
+        with:
+          name: rcdesk-linux-deb
+          path: deb-out/rcdesk-linux-x86_64.deb
           if-no-files-found: error

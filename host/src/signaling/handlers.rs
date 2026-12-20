@@ -377,16 +377,18 @@ async fn on_answer(
         }
     }
     let set_answer_failed = match active.as_ref() {
-        Some(session) => match session.peer.set_answer(sdp).await {
-            Ok(()) => false,
-            Err(err) => {
-                // Slice E3: a session that cannot apply the answer
-                // can never connect; end it like a failed binding
-                // check instead of leaving it hanging.
-                tracing::warn!(?err, "failed to apply remote answer, ending session");
-                true
+        Some(session) => {
+            match session.peer.set_answer(sdp).await {
+                Ok(()) => false,
+                Err(err) => {
+                    // Slice E3: a session that cannot apply the answer
+                    // can never connect; end it like a failed binding
+                    // check instead of leaving it hanging.
+                    tracing::warn!(?err, "failed to apply remote answer, ending session");
+                    true
+                }
             }
-        },
+        }
         None => false,
     };
     if set_answer_failed {
@@ -704,6 +706,7 @@ async fn begin_session(
                     input_reason: parts.input_reason,
                     view_mode: parts.view_mode,
                     clipboard: parts.clipboard,
+                    incoming_clipboard_image: None,
                     clipboard_task: parts.clipboard_task,
                     elevation_task: parts.elevation_task,
                     files_task: parts.files_task,
@@ -1242,6 +1245,58 @@ pub(super) async fn on_data_channel_message(
                             apply_remote_clipboard_text(active.clipboard.clone(), text);
                         }
                     }
+                    Ok(proto::input::InputMessage::ClipboardImageStart { id, size }) => {
+                        if label == "pointer" {
+                            tracing::warn!(id, "clipboard image on the pointer channel, ignoring");
+                        } else if let Some(active) = active.as_mut() {
+                            active.incoming_clipboard_image =
+                                crate::clipboard::IncomingClipboardImage::new(id, size);
+                            if active.incoming_clipboard_image.is_none() {
+                                tracing::warn!(id, size, "invalid clipboard image size");
+                            }
+                        }
+                    }
+                    Ok(proto::input::InputMessage::ClipboardImageChunk { id, data }) => {
+                        if label == "pointer" {
+                            tracing::warn!(
+                                id,
+                                "clipboard image chunk on the pointer channel, ignoring"
+                            );
+                        } else if let Some(active) = active.as_mut() {
+                            let valid = active
+                                .incoming_clipboard_image
+                                .as_mut()
+                                .is_some_and(|image| image.id() == id && image.push_base64(&data));
+                            if !valid {
+                                tracing::warn!(
+                                    id,
+                                    len = data.len(),
+                                    "invalid clipboard image chunk"
+                                );
+                                active.incoming_clipboard_image = None;
+                            }
+                        }
+                    }
+                    Ok(proto::input::InputMessage::ClipboardImageEnd { id }) => {
+                        if label == "pointer" {
+                            tracing::warn!(
+                                id,
+                                "clipboard image end on the pointer channel, ignoring"
+                            );
+                        } else if let Some(active) = active.as_mut() {
+                            let image = active
+                                .incoming_clipboard_image
+                                .take()
+                                .filter(|image| image.id() == id)
+                                .and_then(|image| image.finish());
+                            match image {
+                                Some(png) => {
+                                    apply_remote_clipboard_image(active.clipboard.clone(), png)
+                                }
+                                None => tracing::warn!(id, "incomplete clipboard image transfer"),
+                            }
+                        }
+                    }
                     Ok(msg) => {
                         if let Some(active) = active.as_mut() {
                             match active.router.push(msg) {
@@ -1389,6 +1444,29 @@ pub(super) async fn on_data_channel_message(
                             }
                         }
                     }
+                    Ok(ControlMessage::ClipboardImageStart { id, size }) => {
+                        tracing::warn!(
+                            label,
+                            id,
+                            size,
+                            "clipboard image on control channel, ignoring (wrong direction)"
+                        );
+                    }
+                    Ok(ControlMessage::ClipboardImageChunk { id, data }) => {
+                        tracing::warn!(
+                            label,
+                            id,
+                            len = data.len(),
+                            "clipboard image chunk on control channel, ignoring (wrong direction)"
+                        );
+                    }
+                    Ok(ControlMessage::ClipboardImageEnd { id }) => {
+                        tracing::warn!(
+                            label,
+                            id,
+                            "clipboard image end on control channel, ignoring (wrong direction)"
+                        );
+                    }
                     Ok(ControlMessage::ClipboardText { text }) => {
                         // Wrong direction: `ClipboardText` is host ->
                         // client only on `control` (see
@@ -1518,6 +1596,23 @@ fn apply_remote_clipboard_text(clipboard: Option<Arc<Mutex<ClipboardSync>>>, tex
             tracing::debug!(
                 len = text.len(),
                 "clipboard sync unavailable for this session, ignoring incoming clipboard text"
+            );
+        }
+    }
+}
+
+fn apply_remote_clipboard_image(clipboard: Option<Arc<Mutex<ClipboardSync>>>, png: Vec<u8>) {
+    match clipboard {
+        Some(sync) => {
+            drop(tokio::task::spawn_blocking(move || {
+                let mut sync = sync.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                sync.apply_remote_image(&png);
+            }));
+        }
+        None => {
+            tracing::debug!(
+                len = png.len(),
+                "clipboard sync unavailable, ignoring image"
             );
         }
     }

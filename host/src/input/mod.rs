@@ -216,7 +216,10 @@ fn apply(
                 injector.text(text);
             }
         }
-        InputMessage::ClipboardText { .. } => {
+        InputMessage::ClipboardText { .. }
+        | InputMessage::ClipboardImageStart { .. }
+        | InputMessage::ClipboardImageChunk { .. }
+        | InputMessage::ClipboardImageEnd { .. } => {
             // Never reaches here: `crate::signaling::handle_session_event`
             // intercepts `ClipboardText` on the `input` channel and applies
             // it directly (synchronously, ahead of whatever `Key` follows)

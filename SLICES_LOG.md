@@ -5274,3 +5274,23 @@ Linux использует существующий `EnigoInjector` и `enigo 0.
 Safari 27.2 не проверен: `safaridriver` завершил создание automation session таймаутом. Временные Chrome, сервер, хост, tunnel, Vite, safaridriver и Playwright остановлены; раскладка `us`. Инструкция пользователя не затронута: Linux-пакет ещё не выпускается.
 
 Гейты: fmt и clippy workspace/all-targets `-D warnings` зелёные на macOS и Ubuntu; workspace tests: macOS host `680 passed; 0 failed; 4 ignored`, Ubuntu host `638 passed; 0 failed; 1 ignored`, proto `121`, server `254` + bin `6` + signaling `118` на обеих ОС. Web check, `665 passed`, build зелёные.
+
+
+## Linux L4 — курсор, буфер, XDG Downloads и inhibit (2026-12-20)
+
+Добавлены X11/XFIXES cursor shape+position, Linux clipboard через arboard (текст, PNG, `text/uri-list`), PNG-протокол start/chunk/end (16 МиБ, фрагменты 512 байт) и браузерная запись/чтение `image/png`. XDG Downloads читается из `user-dirs.dirs` с fallback `$HOME/Downloads`. Logind inhibit держится дочерним `systemd-inhibit` в session guard; ошибки polkit видны в журнале.
+
+Живой Chrome → Ubuntu: курсор 24×24 и позиция видны в просмотре; текст и PNG работают в обе стороны, большой PNG 1,3 МБ записан на Mac (1 504 547 байт после перекодирования), циклов синхронизации нет. Upload `отчёт l4.txt` сохранён в настроенный `$HOME/Загрузки`; `text/uri-list` создал offer. Общий downloader проверен тестами. Root `systemd-inhibit` показал `sleep:idle` lock и его снятие. Для `antigravity` inhibit отклонён polkit (`Access denied`), поскольку TigerVNC-сессия не зарегистрирована в logind — нужен повтор на обычной GUI-сессии.
+
+Гейты macOS/Ubuntu: fmt, clippy workspace/all-targets `-D warnings`, workspace tests зелёные; host `685` macOS / `649` Ubuntu, proto `123`, server `254` + bin `6` + signaling `118`. Web check, `670 passed`, build зелёные. Временные Chrome, Vite, tunnel, сервер и хост остановлены. Инструкция пользователя не затронута: Linux-пакет ещё не выпускается.
+
+
+## Linux L5 — XDG, systemd user и `.deb` (2026-12-20)
+
+Linux-данные перенесены из `/tmp` в `$XDG_DATA_HOME/rcdesk` (`~/.local/share/rcdesk`), журналы — в `$XDG_STATE_HOME/rcdesk` (`~/.local/state/rcdesk`); каталоги `0700`. `autostart on|off|status|restore` управляет `~/.config/systemd/user/rcdesk.service` через `systemctl --user`, запуская консольный хост на `wss://rcdesk.app/ws`. on/restore требуют GUI-окружение и пользовательскую шину. Трей и самообновление остаются поздними этапами.
+
+`installer/linux/build-deb.sh` собирает amd64 `.deb` с `rcdesk-host` и общим user-unit; shell-тест проверяет пакет, Rust-тесты — генерацию unit и XDG-пути. Ubuntu добавлена в build-host/Release, deb включается в подписанный манифест и список ассетов. Ссылка Ubuntu добавлена на главную, установка/обновление/удаление и ограничения записаны в help и `docs/host-linux.md`.
+
+Живой VPS: install → reinstall (update) → remove прошли; `autostart on/status/restore/off` подтверждены enabled/active/inactive, unit удаляется, XDG-каталог имеет `0700`, настройки переживают удаление. Для системных команд использован существующий root user-manager с `DISPLAY=:1`: у TigerVNC-пользователя `antigravity` нет logind GUI-сессии/user bus. Поэтому reboot → обычный GUI login → autostart и inhibit от обычного пользователя остаются приёмкой L6. Пакет после проверки удалён, тестовый unit остановлен.
+
+Гейты macOS/Ubuntu: fmt, clippy workspace/all-targets `-D warnings`, workspace tests зелёные. Web check, `670 passed`, build зелёные; первый полный web-прогон дал однократный таймаут существующего L4-теста `retries a refused host image on the next gesture`, повторный полный прогон зелёный. Изменения не коммитились; посторонний `kimi-debug-session_-20261212-143547.zip` не затронут.

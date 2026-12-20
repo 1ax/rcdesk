@@ -58,6 +58,7 @@ describe("downloadBlockHtml (slice 4.3e)", () => {
     const base = "https://github.com/1ax/rcdesk/releases";
     expect(html).toContain(`href="${base}/latest/download/rcdesk-setup.exe"`);
     expect(html).toContain(`href="${base}/latest/download/rcdesk-macos.pkg"`);
+    expect(html).toContain(`href="${base}/latest/download/rcdesk-linux-x86_64.deb"`);
     expect(html).toContain(`href="${base}"`);
   });
 
@@ -80,6 +81,7 @@ describe("downloadBlockHtml (slice 4.3e)", () => {
     const d = html.indexOf("<details");
     expect(html.indexOf("rcdesk-setup.exe")).toBeLessThan(d);
     expect(html.indexOf("rcdesk-macos.pkg")).toBeLessThan(d);
+    expect(html.indexOf("rcdesk-linux-x86_64.deb")).toBeLessThan(d);
     expect(html.indexOf("SmartScreen")).toBeGreaterThan(d);
     expect(html.indexOf("Всё равно открыть")).toBeGreaterThan(d);
   });

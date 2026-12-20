@@ -2,11 +2,9 @@ pub(super) fn name() -> &'static str {
     std::env::consts::OS
 }
 
-/// No autostart mechanism on this platform -- only macOS/Windows ship
-/// `rcdesk-agent` -- but `rcdesk-host autostart` (slice 2.6d) still needs to
-/// build and run here since CI's `ubuntu-latest` job runs `cargo test
-/// --workspace`/clippy over the whole workspace. It simply always reports
-/// "unsupported".
+/// No autostart mechanism on unsupported targets; Linux has its own
+/// systemd-user implementation in `platform::linux::autostart`.
+#[cfg(not(target_os = "linux"))]
 pub mod autostart {
     use std::path::Path;
 

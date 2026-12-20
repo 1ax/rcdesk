@@ -277,6 +277,7 @@ export function downloadBlockHtml(): string {
           <p class="download-links">
             <a href="${DOWNLOAD_BASE}/latest/download/rcdesk-setup.exe">Windows</a>
             <a href="${DOWNLOAD_BASE}/latest/download/rcdesk-macos.pkg">macOS (Apple Silicon)</a>
+            <a href="${DOWNLOAD_BASE}/latest/download/rcdesk-linux-x86_64.deb">Ubuntu (x86_64)</a>
           </p>
           <p class="download-note"><a href="/help.html">Инструкция по использованию</a></p>
           <details class="download-help">
@@ -1069,6 +1070,18 @@ export function mount(root: Element | null): void {
       }
       if (msg.type === "clipboard_text") {
         clipboardUi.onHostText(msg.text);
+        return;
+      }
+      if (msg.type === "clipboard_image_start") {
+        clipboardUi.onHostImageStart(msg.id, msg.size);
+        return;
+      }
+      if (msg.type === "clipboard_image_chunk") {
+        clipboardUi.onHostImageChunk(msg.id, msg.data);
+        return;
+      }
+      if (msg.type === "clipboard_image_end") {
+        clipboardUi.onHostImageEnd(msg.id);
         return;
       }
       applyCursor(video, msg, sessionView.touchCursorEl);

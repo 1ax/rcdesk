@@ -134,6 +134,14 @@ function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  return btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
+}
+
+function base64ToBytes(value: string): Uint8Array {
+  return Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
+}
+
 /** `ClipboardBridgeDeps`, but with every field a test might assert on typed
  * as a mock -- `makeDeps`'s return type. Keeping these typed as
  * `ReturnType<typeof vi.fn>` from the start (rather than widening through a
@@ -143,6 +151,8 @@ interface MockClipboardDeps extends ClipboardBridgeDeps {
   writeText: Mock<(text: string) => Promise<void>>;
   readText: Mock<() => Promise<string>>;
   writeDeferred?: Mock<(blob: Promise<Blob>) => Promise<void>>;
+  writeImage?: Mock<(blob: Blob) => Promise<void>>;
+  readImage?: Mock<() => Promise<Blob | null>>;
   send: Mock<(msg: InputMessage) => void>;
   notify: Mock<(note: string) => void>;
 }
@@ -474,5 +484,89 @@ describe("clipboard sync setting (slice E4)", () => {
         true,
       ),
     ).not.toThrow();
+  });
+});
+
+
+describe("ClipboardBridge images", () => {
+  it("sends a local PNG in bounded ordered chunks and deduplicates it", async () => {
+    const bytes = new Uint8Array(100_000).map((_, i) => i % 251);
+    const image = new Blob([bytes.buffer as ArrayBuffer], { type: "image/png" });
+    const deps = makeDeps({ readImage: vi.fn().mockResolvedValue(image) });
+    const bridge = new ClipboardBridge(deps);
+
+    await bridge.onLocalClipboardChange();
+
+    const messages = deps.send.mock.calls.map(([msg]) => msg);
+    expect(messages[0]).toEqual({ type: "clipboard_image_start", id: 1, size: bytes.length });
+    expect(messages.at(-1)).toEqual({ type: "clipboard_image_end", id: 1 });
+    const chunks = messages.slice(1, -1);
+    expect(chunks).toHaveLength(196);
+    expect(chunks.every((msg) => msg.type === "clipboard_image_chunk" && msg.data.length <= 65_536)).toBe(true);
+    const decodedChunks = chunks.map((msg) => base64ToBytes(msg.type === "clipboard_image_chunk" ? msg.data : ""));
+    const decoded = new Uint8Array(decodedChunks.reduce((sum, chunk) => sum + chunk.length, 0));
+    let offset = 0;
+    for (const chunk of decodedChunks) {
+      decoded.set(chunk, offset);
+      offset += chunk.length;
+    }
+    expect(decoded).toEqual(bytes);
+
+    await bridge.onLocalClipboardChange();
+    expect(deps.send).toHaveBeenCalledTimes(messages.length);
+  });
+
+  it("reassembles a host PNG and writes it as image/png", async () => {
+    const writeImage = vi.fn().mockResolvedValue(undefined);
+    const deps = makeDeps({ writeImage });
+    const bridge = new ClipboardBridge(deps);
+    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+
+    bridge.onHostImageStart(4, bytes.length);
+    bridge.onHostImageChunk(4, bytesToBase64(bytes.subarray(0, 3)));
+    bridge.onHostImageChunk(4, bytesToBase64(bytes.subarray(3)));
+    bridge.onHostImageEnd(4);
+    await vi.waitFor(() => expect(writeImage).toHaveBeenCalledTimes(1));
+
+    const blob = writeImage.mock.calls[0]![0];
+    expect(blob.type).toBe("image/png");
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(bytes);
+  });
+
+  it("drops a host image with a wrong final size", async () => {
+    const writeImage = vi.fn().mockResolvedValue(undefined);
+    const bridge = new ClipboardBridge(makeDeps({ writeImage }));
+    bridge.onHostImageStart(2, 100);
+    bridge.onHostImageChunk(2, bytesToBase64(new Uint8Array([1, 2, 3])));
+    bridge.onHostImageEnd(2);
+    await flushMicrotasks();
+    expect(writeImage).not.toHaveBeenCalled();
+  });
+
+  it("retries a refused host image on the next gesture", async () => {
+    const writeImage = vi.fn().mockRejectedValueOnce(new Error("no focus")).mockResolvedValue(undefined);
+    const deps = makeDeps({ writeImage });
+    const bridge = new ClipboardBridge(deps);
+    bridge.onHostImageStart(1, 1);
+    bridge.onHostImageChunk(1, "eA==");
+    bridge.onHostImageEnd(1);
+    await flushMicrotasks();
+    bridge.onFocusOrGesture();
+    await vi.waitFor(() => expect(writeImage).toHaveBeenCalledTimes(2));
+    expect(deps.notify).toHaveBeenCalledWith("Буфер обновлён с хоста");
+  });
+
+  it("does not echo a written host image back through clipboardchange", async () => {
+    const writeImage = vi.fn().mockResolvedValue(undefined);
+    const readImage = vi.fn().mockResolvedValue(new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }));
+    const deps = makeDeps({ writeImage, readImage });
+    const bridge = new ClipboardBridge(deps);
+    bridge.onHostImageStart(1, 3);
+    bridge.onHostImageChunk(1, bytesToBase64(new Uint8Array([1, 2, 3])));
+    bridge.onHostImageEnd(1);
+    await vi.waitFor(() => expect(writeImage).toHaveBeenCalled());
+
+    await bridge.onLocalClipboardChange();
+    expect(deps.send).not.toHaveBeenCalled();
   });
 });

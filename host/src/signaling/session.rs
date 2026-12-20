@@ -375,6 +375,8 @@ pub(super) struct ActiveSession {
     /// session (the builder returned `Err`) -- the session runs without it
     /// either way, same as a missing input injector (debt D26).
     pub(super) clipboard: Option<Arc<Mutex<ClipboardSync>>>,
+    /// PNG image currently being reassembled from ordered input-channel chunks.
+    pub(super) incoming_clipboard_image: Option<crate::clipboard::IncomingClipboardImage>,
     /// The task that reads clipboard text changes and forwards them over
     /// `control`, mirroring `cursor_task` -- see that field's doc comment
     /// for why the watcher lives inside the task's future rather than being

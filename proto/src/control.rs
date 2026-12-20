@@ -96,13 +96,20 @@ pub enum ControlMessage {
     /// (та же система, что у `InputMessage::PointerMove`, только в обратную
     /// сторону), НЕ зажимается: значение вне `[0, 1]` значит, что курсор на
     /// другом мониторе, и клиент его скрывает.
-    CursorPosition { x: f64, y: f64 },
+    CursorPosition {
+        x: f64,
+        y: f64,
+    },
     /// client -> host; the host echoes back `Pong` with the same `ts` so the
     /// client can compute an application-level round trip (see `app.ts`'s
     /// overlay `app N ms`).
-    Ping { ts: f64 },
+    Ping {
+        ts: f64,
+    },
     /// host -> client, in reply to `Ping`.
-    Pong { ts: f64 },
+    Pong {
+        ts: f64,
+    },
     /// host -> client: the adaptation controller changed the encoder's rate target
     /// (slice 2.3). Shown in the client's stats overlay; informational only.
     Quality {
@@ -118,7 +125,9 @@ pub enum ControlMessage {
         current: u32,
     },
     /// client -> host: switch the streamed display to `id`.
-    SelectDisplay { id: u32 },
+    SelectDisplay {
+        id: u32,
+    },
     /// host -> client: whether the host can currently inject mouse/keyboard
     /// input on this session (slice 2.5a, closing debt D26). Sent once,
     /// right after `Displays`, when the `control` channel opens -- session
@@ -162,13 +171,30 @@ pub enum ControlMessage {
     /// `proto::input::InputMessage::ClipboardText`, the client -> host
     /// direction, which *does* need to travel on `input` (see that variant's
     /// doc comment for why).
-    ClipboardText { text: String },
+    ClipboardText {
+        text: String,
+    },
+    /// host -> client: start of a PNG clipboard image. Large images are sent
+    /// as ordered base64 chunks to stay below the WebRTC message-size limit.
+    ClipboardImageStart {
+        id: u32,
+        size: u32,
+    },
+    ClipboardImageChunk {
+        id: u32,
+        data: String,
+    },
+    ClipboardImageEnd {
+        id: u32,
+    },
     /// client -> host: switch the adaptation controller's quality preset
     /// (slice 3.5e). Applies to the session's current pipeline and survives
     /// a later `SelectDisplay` (the host re-applies it to the rebuilt
     /// pipeline's controller). With `--no-adapt`, the host ignores this with
     /// a `debug` log -- there is no controller to switch.
-    SetQuality { preset: QualityPreset },
+    SetQuality {
+        preset: QualityPreset,
+    },
     /// host -> client: the host's operating system (slice 3.5f). Sent once,
     /// alongside `Displays`, when the `control` channel opens -- like
     /// `InputStatus`, this never changes mid-session, so it's never re-sent
@@ -205,22 +231,31 @@ pub enum ControlMessage {
     /// 4.2c). Шторка закрывает физический монитор хоста чёрным окном
     /// (в видео оно не попадает) и блокирует локальный ввод. Хост всегда
     /// отвечает `CurtainStatus`.
-    SetCurtain { on: bool },
+    SetCurtain {
+        on: bool,
+    },
     /// host -> client: итоговое состояние шторки (слайс 4.2c). Шлётся в
     /// ответ на каждый `SetCurtain` и когда хост снял шторку сам, из-за
     /// ошибки. `reason` -- человекочитаемая причина, когда запрошенное
     /// состояние не достигнуто (или шторка снята по ошибке), иначе `None`.
-    CurtainStatus { on: bool, reason: Option<String> },
+    CurtainStatus {
+        on: bool,
+        reason: Option<String>,
+    },
     /// client -> host: включить (`on: true`) или выключить режим просмотра
     /// (слайс VM-1). В режиме просмотра хост ничего не делает от имени
     /// подключившегося: ввод, шторка, раскладка, Ctrl+Alt+Del, обновление,
     /// буфер обмена и новые передачи файлов отключены. Хост отвечает
     /// `ViewMode`; без `HostInfo.view_mode_available` запрос игнорируется.
-    SetViewMode { on: bool },
+    SetViewMode {
+        on: bool,
+    },
     /// host -> client: текущий режим просмотра (слайс VM-1). Шлётся при
     /// открытии `control` (только если режим доступен) и в ответ на каждый
     /// `SetViewMode`. Начальное значение задаёт настройка хоста.
-    ViewMode { on: bool },
+    ViewMode {
+        on: bool,
+    },
     /// client -> host: переключить раскладку клавиатуры хоста на следующую
     /// (слайс 4.6c). Хост отвечает `InputSource` с новой меткой.
     SwitchInputSource,
@@ -231,7 +266,9 @@ pub enum ControlMessage {
     /// host -> client: метка текущей раскладки хоста (слайс 4.6c), например
     /// `"RU"`. Шлётся после `HostInfo`, в ответ на `SwitchInputSource` и при
     /// любом изменении раскладки на самом хосте.
-    InputSource { label: String },
+    InputSource {
+        label: String,
+    },
     /// client -> host: обновить хост до последней версии релиза (слайс
     /// D50d). Хост отвечает потоком `UpdateStatus`.
     UpdateHost,
@@ -459,6 +496,35 @@ mod tests {
 
         let round_tripped: ControlMessage = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(round_tripped, msg);
+    }
+
+    #[test]
+    fn clipboard_image_messages_have_exact_shape() {
+        let start = ControlMessage::ClipboardImageStart {
+            id: 7,
+            size: 100_000,
+        };
+        assert_eq!(
+            serde_json::to_string(&start).unwrap(),
+            r#"{"type":"clipboard_image_start","id":7,"size":100000}"#
+        );
+        let chunk = ControlMessage::ClipboardImageChunk {
+            id: 7,
+            data: "iVBORw==".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&chunk).unwrap(),
+            r#"{"type":"clipboard_image_chunk","id":7,"data":"iVBORw=="}"#
+        );
+        let end = ControlMessage::ClipboardImageEnd { id: 7 };
+        assert_eq!(
+            serde_json::to_string(&end).unwrap(),
+            r#"{"type":"clipboard_image_end","id":7}"#
+        );
+        for msg in [start, chunk, end] {
+            let json = serde_json::to_string(&msg).unwrap();
+            assert_eq!(serde_json::from_str::<ControlMessage>(&json).unwrap(), msg);
+        }
     }
 
     #[test]

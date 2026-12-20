@@ -33,7 +33,7 @@
       </nav>
 
       <h2 id="modes">Режимы работы</h2>
-      <p>rcdesk показывает экран удалённого Mac или Windows-компьютера прямо в браузере: Chrome, Safari, Firefox, в том числе на телефоне. Программа ставится только на тот компьютер, к которому подключаются; на своём устройстве ничего ставить не нужно.</p>
+      <p>rcdesk показывает экран удалённого Mac, Windows или Ubuntu-компьютера прямо в браузере: Chrome, Safari, Firefox, в том числе на телефоне. Программа ставится только на тот компьютер, к которому подключаются; на своём устройстве ничего ставить не нужно.</p>
       <div class="table-wrap">
         <table>
           <thead>
@@ -104,6 +104,14 @@
         <figcaption>В полном режиме Windows меню короче: PIN, «Копировать PIN», «Скрыть значок». Значок может прятаться под стрелкой «^» в трее.</figcaption>
       </figure>
       <p>PIN меняется после каждого подключения и каждые 10 минут. Он нужен для первого входа с нового браузера и для офлайн-режима. Статус «Офлайн — повтор через N с» значит, что нет связи с сервером.</p>
+
+      <h3>Ubuntu 24.04+ (x86_64, X11)</h3>
+      <ol>
+        <li>Скачайте <code>rcdesk-linux-x86_64.deb</code> и установите: <code>sudo apt install ./rcdesk-linux-x86_64.deb</code>.</li>
+        <li>В графической сессии X11 включите запуск: <code>rcdesk-host autostart on</code>. Проверка: <code>rcdesk-host autostart status</code>.</li>
+        <li>Хост подключается к rcdesk.app и появляется в списке «Мои компьютеры». PIN выводится в журнале: <code>journalctl --user -u rcdesk</code>.</li>
+      </ol>
+      <p>Обновление — установить новый <code>.deb</code> поверх и выполнить <code>systemctl --user restart rcdesk</code>. Удаление: сначала <code>rcdesk-host autostart off</code>, затем <code>sudo apt remove rcdesk</code>. Поддерживается активная X11-сессия; Wayland, экран входа, трей и автоматическое обновление пока не поддерживаются. Данные находятся в <code>~/.local/share/rcdesk</code>, служебное состояние — в <code>~/.local/state/rcdesk</code>, журнал сервиса — через <code>journalctl --user -u rcdesk</code>.</p>
 
       <h2 id="online">Подключение через rcdesk.app</h2>
       <p>Откройте <a href="https://rcdesk.app">rcdesk.app</a>. Слева — «Мои компьютеры», справа — вход по PIN и ссылки на установщики.</p>

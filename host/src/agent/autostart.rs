@@ -9,6 +9,9 @@
 //! additionally have their own tests using a temp directory / can't be
 //! tested at all without a Windows machine, respectively.
 //!
+//! Linux uses the current `rcdesk-host` directly and a systemd user unit;
+//! macOS/Windows resolve the sibling tray agent as described below.
+//!
 //! Off by default everywhere: nothing in this module or its platform
 //! counterparts runs at startup -- only `rcdesk-agent`'s "Start at login"
 //! menu item, `rcdesk-host autostart on` and `rcdesk-host autostart restore`
@@ -19,10 +22,12 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context};
+#[cfg(not(target_os = "linux"))]
+use anyhow::bail;
+use anyhow::Context;
 
 /// Resolves the absolute path autostart (the LaunchAgent plist / the `Run`
-/// registry value) should point at.
+/// registry value / the Linux systemd unit) should point at.
 ///
 /// Two callers, two different starting points, same function: `rcdesk-agent`
 /// calls this from its own "Start at login" menu item, where the answer is
@@ -41,12 +46,16 @@ pub fn agent_path() -> anyhow::Result<PathBuf> {
     let current =
         std::env::current_exe().context("failed to determine the current executable's path")?;
 
+    #[cfg(target_os = "linux")]
+    let target = current;
+    #[cfg(not(target_os = "linux"))]
     let is_agent_binary = current
         .file_stem()
         .and_then(|stem| stem.to_str())
         .map(|stem| stem == "rcdesk-agent")
         .unwrap_or(false);
 
+    #[cfg(not(target_os = "linux"))]
     let target = if is_agent_binary {
         current
     } else {
@@ -223,6 +232,22 @@ pub fn parse_program_arguments_path(xml: &str) -> Option<String> {
     Some(unescape_xml(inner))
 }
 
+// --- Linux: systemd user unit ------------------------------------------
+
+pub const LINUX_UNIT_NAME: &str = "rcdesk.service";
+
+pub fn generate_linux_unit(host: &Path) -> String {
+    let path = host.to_string_lossy();
+    let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
+    format!(
+        "[Unit]\nDescription=rcdesk remote desktop host\nAfter=graphical-session.target\n\n[Service]\nType=simple\nExecStart=\"{escaped}\" serve --server wss://rcdesk.app/ws\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n"
+    )
+}
+
+pub fn linux_unit_matches(unit: &str, host: &Path) -> bool {
+    unit == generate_linux_unit(host)
+}
+
 // --- Windows: HKCU Run value -------------------------------------------
 
 /// The value name `platform::windows::autostart` reads/writes under
@@ -388,6 +413,35 @@ mod tests {
             parse_program_arguments_path(&xml).as_deref(),
             Some(path.to_string_lossy().as_ref())
         );
+    }
+
+    #[test]
+    fn linux_unit_runs_console_host_in_user_session() {
+        let host = Path::new("/opt/rc desk/rcdesk-host");
+        let unit = generate_linux_unit(host);
+        assert!(unit
+            .contains("ExecStart=\"/opt/rc desk/rcdesk-host\" serve --server wss://rcdesk.app/ws"));
+        assert!(unit.contains("After=graphical-session.target"));
+        assert!(unit.contains("WantedBy=default.target"));
+        assert!(linux_unit_matches(&unit, host));
+        assert!(!linux_unit_matches(
+            &unit,
+            Path::new("/usr/bin/rcdesk-host")
+        ));
+    }
+
+    #[test]
+    fn packaged_linux_unit_matches_generated_unit() {
+        assert_eq!(
+            generate_linux_unit(Path::new("/usr/bin/rcdesk-host")),
+            include_str!("../../../installer/linux/rcdesk.service")
+        );
+    }
+
+    #[test]
+    fn linux_unit_escapes_quotes_and_backslashes() {
+        let unit = generate_linux_unit(Path::new("/tmp/a\\b\"c"));
+        assert!(unit.contains("ExecStart=\"/tmp/a\\\\b\\\"c\""));
     }
 
     #[test]

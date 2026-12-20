@@ -35,6 +35,9 @@ pub fn acquire(dir: &Path) -> io::Result<Option<SingleInstance>> {
 /// different names are independent of each other (the machine registration
 /// lock of macOS full mode is held next to the per-user `agent.lock`).
 pub fn acquire_named(dir: &Path, file_name: &str) -> io::Result<Option<SingleInstance>> {
+    #[cfg(target_os = "linux")]
+    crate::agent::paths::make_private_dir(dir)?;
+    #[cfg(not(target_os = "linux"))]
     std::fs::create_dir_all(dir)?;
     let file = OpenOptions::new()
         .create(true)

@@ -108,6 +108,15 @@ DISPLAY=:1 XAUTHORITY=/home/antigravity/.Xauthority \
 
 Результат: курсор, буфер обмена и передача файлов работают в обе стороны, система не засыпает во время сеанса.
 
+### Результат этапа 4, 2026-12-20
+
+- `host/src/cursor/linux.rs` читает XFIXES cursor image/hotspot и положение указателя. В живом сеансе режим просмотра показал курсор 24×24 в ожидаемой точке; premultiplied ARGB преобразуется в RGBA.
+- `host/src/clipboard/linux.rs` использует `arboard`: текст, `text/uri-list` и PNG (`image-data`). Изменения отслеживаются через XFIXES SelectionNotify; собственная запись ждёт своё событие, чтобы не было эха. PNG до 16 МиБ передаётся сообщениями start/chunk/end с base64-фрагментами по 512 байт, повторная сборка проверяет размер и формат.
+- Живой Chrome на macOS: текст прошёл в обе стороны; PNG 1,3 МБ пришёл с Ubuntu и записан в системный буфер Mac как `image/png` (1 504 547 байт после штатного перекодирования), отдельный PNG из браузера применён на Ubuntu. Повторных пересылок после записи нет.
+- `host/src/files/linux.rs` читает `XDG_DOWNLOAD_DIR` из `$XDG_CONFIG_HOME/user-dirs.dirs` (или `~/.config`) с `$HOME` и escape-последовательностями; fallback — `$HOME/Downloads`. Файл `отчёт l4.txt` через живой file-канал сохранён в настроенный `$HOME/Загрузки`. Список из `text/uri-list` создал offer для скачивания; общий downloader покрыт существующими тестами.
+- `platform::display_wake` на Linux держит `systemd-inhibit --what=sleep:idle --mode=block` в guard сеанса и завершает процесс при отключении. Root-проверка на VPS показала lock `sleep:idle` в `systemd-inhibit --list` и его снятие. У пользователя `antigravity` polkit отвечает `Access denied`: TigerVNC-сессия не зарегистрирована в logind, поэтому фактический inhibit на этом стенде недоступен; хост пишет предупреждение и продолжает сеанс. Проверить от обычного пользователя нужно на зарегистрированной GUI-сессии.
+- Гейты: fmt и clippy workspace/all-targets `-D warnings` зелёные на macOS и Ubuntu; workspace tests: macOS host `685 passed; 0 failed; 4 ignored`, Ubuntu host `649 passed; 0 failed; 1 ignored`, proto `123`, server `254` + bin `6` + signaling `118` на обеих ОС. Web check, `670 passed`, build зелёные.
+
 ## 5. Установка, автозапуск и выпуск
 
 1. Заменить временные `/tmp/rcdesk-data` и `/tmp/rcdesk-logs` на XDG data/state paths с безопасными правами.
@@ -117,6 +126,14 @@ DISPLAY=:1 XAUTHORITY=/home/antigravity/.Xauthority \
 5. Зафиксировать новые зависимости и архитектурные решения в `ARCHITECTURE.md`. Трей и самообновление добавить после стабилизации базового пакета.
 
 Результат: воспроизводимый релизный пакет Ubuntu x86_64 с автозапуском после входа пользователя в GUI.
+
+### Результат этапа 5, 2026-12-20
+
+- Linux использует `$XDG_DATA_HOME/rcdesk` (fallback `~/.local/share/rcdesk`) и `$XDG_STATE_HOME/rcdesk` (fallback `~/.local/state/rcdesk`). Создаваемые каталоги получают `0700`; учётные данные по-прежнему записываются атомарно с `0600`.
+- `autostart on|off|status|restore` реализован через `~/.config/systemd/user/rcdesk.service` и `systemctl --user`. Unit запускает консольный `rcdesk-host serve --server wss://rcdesk.app/ws`; on/restore проверяют GUI-окружение и пользовательскую шину. Новых Rust-зависимостей нет.
+- `installer/linux/build-deb.sh` собирает `rcdesk-linux-x86_64.deb` с `/usr/bin/rcdesk-host`, общим `/usr/lib/systemd/user/rcdesk.service` и зависимостями libc/libgcc/systemd. Тест проверяет metadata, файлы, режимы и отклонение неверной версии; Rust-тест исключает расхождение общего и генерируемого unit.
+- `build-host.yml` получил ubuntu-latest и артефакты binary+deb; `release.yml` публикует deb и включает его в подписанный манифест. На главной добавлена ссылка Ubuntu; инструкции — `web/help.html`, `docs/host-linux.md`, README.
+- Живой VPS: пакет установлен, повторно установлен поверх как обновление и удалён; бинарник запускается, файлы пакета исчезают, XDG-настройки сохраняются. `autostart on/status/restore/off` дали enabled/active → inactive, пользовательский unit удалён. Проверка выполнена через существующий root user-manager с `DISPLAY=:1`; у `antigravity` пользовательской шины и logind GUI-сессии по-прежнему нет, поэтому reboot → обычный GUI login и inhibit от этого пользователя остаются на этап 6 с соответствующим стендом.
 
 ## 6. Приёмка на VPS
 

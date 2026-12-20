@@ -15,6 +15,8 @@ import type { InputMessage } from "./generated/InputMessage";
 /** Matches `host::clipboard::MAX_CLIPBOARD_BYTES` -- text larger than this,
  * in either direction, is never sent or written (see `exceedsLimit`). */
 export const MAX_CLIPBOARD_BYTES = 200_000;
+export const MAX_CLIPBOARD_IMAGE_BYTES = 16 * 1024 * 1024;
+const CLIPBOARD_IMAGE_CHUNK_BYTES = 512;
 
 const encoder = new TextEncoder();
 
@@ -110,6 +112,8 @@ type TimeoutHandle = ReturnType<typeof setTimeout>;
 export interface ClipboardBridgeDeps {
   writeText(text: string): Promise<void>;
   readText(): Promise<string>;
+  writeImage?(blob: Blob): Promise<void>;
+  readImage?(): Promise<Blob | null>;
   writeDeferred?(blob: Promise<Blob>): Promise<void>;
   send(msg: InputMessage): void;
   notify(note: string): void;
@@ -133,6 +137,17 @@ function warnTooLarge(deps: Pick<ClipboardBridgeDeps, "notify">, text: string): 
   deps.notify(`Буфер обмена слишком большой для синхронизации (${Math.round(bytes / 1024)} КБ)`);
 }
 
+function encodeBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+async function imageKey(bytes: ArrayBuffer): Promise<string> {
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 /**
  * Mirrors the clipboard between this browser and the host for one session.
  * See the doc comments on individual methods, and the decisions in the
@@ -148,6 +163,10 @@ export class ClipboardBridge {
    * retried on the next `onFocusOrGesture`. A newer host text simply
    * replaces this. */
   private pendingHostText: string | null = null;
+  private pendingHostImage: Blob | null = null;
+  private incomingImage: { id: number; size: number; chunks: string[]; bytes: number } | null = null;
+  private nextImageId = 1;
+  private lastImageKey: string | null = null;
   private deferredCopy: DeferredCopy | null = null;
 
   constructor(deps: ClipboardBridgeDeps) {
@@ -164,6 +183,8 @@ export class ClipboardBridge {
       return;
     }
 
+    this.pendingHostImage = null;
+    this.lastImageKey = null;
     if (this.deferredCopy) {
       const { resolve, timeoutHandle } = this.deferredCopy;
       this.deps.clearTimeout(timeoutHandle);
@@ -190,17 +211,79 @@ export class ClipboardBridge {
    * text that failed to write earlier (decision 1c). */
   onFocusOrGesture(): void {
     const text = this.pendingHostText;
-    if (text === null) return;
+    if (text !== null) {
+      this.pendingHostText = null;
+      this.deps
+        .writeText(text)
+        .then(() => {
+          this.lastText = text;
+          this.deps.notify(HOST_CLIPBOARD_NOTE);
+        })
+        .catch(() => {
+          this.pendingHostText = text;
+        });
+      return;
+    }
+    const image = this.pendingHostImage;
+    if (image && this.deps.writeImage) {
+      this.pendingHostImage = null;
+      this.deps
+        .writeImage(image)
+        .then(() => this.deps.notify(HOST_CLIPBOARD_NOTE))
+        .catch(() => {
+          this.pendingHostImage = image;
+        });
+    }
+  }
+
+  onHostImageStart(id: number, size: number): void {
+    this.incomingImage = Number.isInteger(size) && size > 0 && size <= MAX_CLIPBOARD_IMAGE_BYTES
+      ? { id, size, chunks: [], bytes: 0 }
+      : null;
+  }
+
+  onHostImageChunk(id: number, data: string): void {
+    const image = this.incomingImage;
+    if (!image || image.id !== id || data.length > CLIPBOARD_IMAGE_CHUNK_BYTES * 4 / 3 + 4) {
+      this.incomingImage = null;
+      return;
+    }
+    image.chunks.push(data);
+    image.bytes += data.length * 3 / 4;
+    if (image.bytes > image.size * 4 / 3 + 4) this.incomingImage = null;
+  }
+
+  onHostImageEnd(id: number): void {
+    const image = this.incomingImage;
+    this.incomingImage = null;
+    if (!image || image.id !== id) return;
+    let bytes: Uint8Array;
+    try {
+      const decoded = image.chunks.map((chunk) => Uint8Array.from(atob(chunk), (c) => c.charCodeAt(0)));
+      const size = decoded.reduce((sum, chunk) => sum + chunk.length, 0);
+      if (size !== image.size) return;
+      bytes = new Uint8Array(size);
+      let offset = 0;
+      for (const chunk of decoded) {
+        bytes.set(chunk, offset);
+        offset += chunk.length;
+      }
+    } catch {
+      return;
+    }
+    const blob = new Blob([bytes.buffer as ArrayBuffer], { type: "image/png" });
     this.pendingHostText = null;
-    this.deps
-      .writeText(text)
-      .then(() => {
-        this.lastText = text;
-        this.deps.notify(HOST_CLIPBOARD_NOTE);
-      })
-      .catch(() => {
-        this.pendingHostText = text;
-      });
+    this.lastText = null;
+    if (!this.deps.writeImage) return;
+    void imageKey(bytes.buffer as ArrayBuffer).then((key) => {
+      this.lastImageKey = key;
+      return this.deps.writeImage!(blob);
+    }).then(() => {
+      this.pendingHostImage = null;
+      this.deps.notify(HOST_CLIPBOARD_NOTE);
+    }).catch(() => {
+      this.pendingHostImage = blob;
+    });
   }
 
   /** Safari only (decision 3): called synchronously from within the
@@ -241,18 +324,42 @@ export class ClipboardBridge {
    * within-limit text, sends it to the host -- used both before forwarding
    * a paste shortcut (decision 2a) and on `clipboardchange` (decision 2b,
    * via `onLocalClipboardChange`). Never rejects. */
-  private trySyncClipboardText(noteOnSend = false, force = false): Promise<void> {
-    return this.deps.readText().then((text) => {
-      if (text.length === 0) return;
-      if (exceedsLimit(text)) {
-        warnTooLarge(this.deps, text);
+  private async trySyncClipboardText(noteOnSend = false, force = false): Promise<void> {
+    if (this.deps.readImage) {
+      const image = await this.deps.readImage().catch(() => null);
+      if (image) {
+        if (image.size === 0 || image.size > MAX_CLIPBOARD_IMAGE_BYTES) {
+          this.deps.notify("Изображение в буфере слишком большое для синхронизации");
+          return;
+        }
+        const bytes = await image.arrayBuffer();
+        const key = await imageKey(bytes);
+        if (!force && key === this.lastImageKey) return;
+        const id = this.nextImageId++;
+        this.deps.send({ type: "clipboard_image_start", id, size: image.size });
+        for (let offset = 0; offset < bytes.byteLength; offset += CLIPBOARD_IMAGE_CHUNK_BYTES) {
+          const data = encodeBase64(new Uint8Array(bytes, offset,
+            Math.min(CLIPBOARD_IMAGE_CHUNK_BYTES, bytes.byteLength - offset)));
+          this.deps.send({ type: "clipboard_image_chunk", id, data });
+        }
+        this.deps.send({ type: "clipboard_image_end", id });
+        this.lastImageKey = key;
+        this.lastText = null;
+        if (noteOnSend) this.deps.notify(CLIENT_CLIPBOARD_NOTE);
         return;
       }
-      if (!force && text === this.lastText) return;
-      this.deps.send({ type: "clipboard_text", text });
-      this.lastText = text;
-      if (noteOnSend) this.deps.notify(CLIENT_CLIPBOARD_NOTE);
-    });
+    }
+    const text = await this.deps.readText();
+    if (text.length === 0) return;
+    if (exceedsLimit(text)) {
+      warnTooLarge(this.deps, text);
+      return;
+    }
+    if (!force && text === this.lastText) return;
+    this.deps.send({ type: "clipboard_text", text });
+    this.lastText = text;
+    this.lastImageKey = null;
+    if (noteOnSend) this.deps.notify(CLIENT_CLIPBOARD_NOTE);
   }
 
   /** client -> host on the user's explicit or implicit request (slice H5-9:
@@ -296,6 +403,7 @@ export class ClipboardBridge {
    * local text must be sent again on the next sync. */
   forgetLastText(): void {
     this.lastText = null;
+    this.lastImageKey = null;
   }
 
   /** client -> host, on the browser's `clipboardchange` event (decision 2b,

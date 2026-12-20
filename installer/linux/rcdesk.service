@@ -1,0 +1,12 @@
+[Unit]
+Description=rcdesk remote desktop host
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart="/usr/bin/rcdesk-host" serve --server wss://rcdesk.app/ws
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

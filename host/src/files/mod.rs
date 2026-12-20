@@ -53,6 +53,8 @@ use crate::transport::FileChannelMessage;
 
 mod zip;
 
+#[cfg(target_os = "linux")]
+pub mod linux;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
@@ -255,13 +257,19 @@ const MAX_KEPT_EXT_BYTES: usize = 20;
 
 /// Where incoming files land: the user's Downloads folder. `console_user`
 /// (Windows full mode, helper runs as SYSTEM) takes the folder of the user
-/// logged on to the helper's session; ignored on other platforms.
+/// logged on to the helper's session; Linux reads the current user's XDG
+/// `XDG_DOWNLOAD_DIR`, falling back to `$HOME/Downloads`.
 pub fn receive_dir(console_user: bool) -> anyhow::Result<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         windows::downloads_dir(console_user)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = console_user;
+        linux::downloads_dir()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = console_user;
         let home = std::env::var_os("HOME")
@@ -1081,6 +1089,7 @@ impl Downloader {
 
     async fn clear(&mut self) {
         if self.list.take().is_some() {
+            tracing::info!("withdrawing copied file offer");
             let list_id = self.take_list_id();
             let msg = FileMessage::Offer {
                 list_id,

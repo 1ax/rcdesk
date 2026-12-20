@@ -44,6 +44,9 @@ export interface ClipboardUi {
   forgetLastText: () => void;
   /** `clipboard_text` arrived from the host. */
   onHostText: (text: string) => void;
+  onHostImageStart: (id: number, size: number) => void;
+  onHostImageChunk: (id: number, data: string) => void;
+  onHostImageEnd: (id: number) => void;
   /** Before a paste: syncs the client clipboard to the host first. */
   syncBeforePaste: () => Promise<void>;
   /** A copy shortcut was pressed: starts the deferred copy (Safari). */
@@ -119,6 +122,14 @@ export function createClipboardUi(deps: ClipboardUiDeps): ClipboardUi {
       clipboardBridge = new ClipboardBridge({
         writeText: (text) => clipboard.writeText(text),
         readText: () => clipboard.readText(),
+        writeImage: (blob) => clipboard.write([new ClipboardItem({ "image/png": blob })]),
+        readImage: async () => {
+          const items = await clipboard.read();
+          for (const item of items) {
+            if (item.types.includes("image/png")) return item.getType("image/png");
+          }
+          return null;
+        },
         // The deferred `ClipboardItem` write (decision 3) is a
         // Safari-only trick -- Chrome already gets the same result from
         // `writeText` in `onHostText` (decision 1b).
@@ -208,6 +219,9 @@ export function createClipboardUi(deps: ClipboardUiDeps): ClipboardUi {
     },
     forgetLastText: () => clipboardBridge?.forgetLastText(),
     onHostText: (text) => clipboardBridge?.onHostText(text),
+    onHostImageStart: (id, size) => clipboardBridge?.onHostImageStart(id, size),
+    onHostImageChunk: (id, data) => clipboardBridge?.onHostImageChunk(id, data),
+    onHostImageEnd: (id) => clipboardBridge?.onHostImageEnd(id),
     syncBeforePaste: () => clipboardBridge?.syncBeforePaste() ?? Promise.resolve(),
     beginDeferredCopy: () => clipboardBridge?.beginDeferredCopy(),
   };

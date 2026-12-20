@@ -545,6 +545,7 @@ pub(super) async fn start_session_with_display_wait(
                     let clipboard_peer = Arc::clone(&peer);
                     let clipboard_view_mode = Arc::clone(&view_mode);
                     let task = tokio::spawn(async move {
+                        let mut next_image_id = 1u32;
                         while let Some(event) = clipboard_watcher.rx.recv().await {
                             // VM-1: в режиме просмотра буфер хоста наружу не
                             // уходит; события пропускаются, не копятся.
@@ -560,6 +561,11 @@ pub(super) async fn start_session_with_display_wait(
                                             "failed to send clipboard control message"
                                         );
                                     }
+                                }
+                                ClipboardEvent::Image(png) => {
+                                    let id = next_image_id;
+                                    next_image_id = next_image_id.wrapping_add(1);
+                                    send_clipboard_image(&clipboard_peer, id, &png).await;
                                 }
                                 ClipboardEvent::Files(paths) => {
                                     let _ = files_cmd_tx.send(FilesCommand::Offer(paths)).await;
@@ -645,6 +651,43 @@ pub(super) async fn start_session_with_display_wait(
         peer.close().await;
     }
     started
+}
+
+async fn send_clipboard_image(peer: &PeerSession, id: u32, png: &[u8]) {
+    let start = ControlMessage::ClipboardImageStart {
+        id,
+        size: png.len() as u32,
+    };
+    if let Err(err) = peer.send_control(&start).await {
+        tracing::warn!(?err, "failed to start clipboard image transfer");
+        return;
+    }
+    for (index, chunk) in png
+        .chunks(clipboard::CLIPBOARD_IMAGE_CHUNK_BYTES)
+        .enumerate()
+    {
+        if index == 0 {
+            tracing::info!(
+                id,
+                raw_len = chunk.len(),
+                "sending first clipboard image chunk"
+            );
+        }
+        let msg = ControlMessage::ClipboardImageChunk {
+            id,
+            data: BASE64_STANDARD.encode(chunk),
+        };
+        if let Err(err) = peer.send_control(&msg).await {
+            tracing::warn!(?err, "failed to send clipboard image chunk");
+            return;
+        }
+    }
+    if let Err(err) = peer
+        .send_control(&ControlMessage::ClipboardImageEnd { id })
+        .await
+    {
+        tracing::warn!(?err, "failed to finish clipboard image transfer");
+    }
 }
 
 /// Converts a cursor-shape change into the wire message `send_control`

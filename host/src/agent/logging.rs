@@ -36,6 +36,9 @@ pub fn init(log_dir: &Path) -> io::Result<PathBuf> {
 /// `helper.log` полного режима Windows, слайс 4.1a). Ротация -- в
 /// `<file_name>.1`.
 pub fn init_named(log_dir: &Path, file_name: &str) -> io::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    crate::agent::paths::make_private_dir(log_dir)?;
+    #[cfg(not(target_os = "linux"))]
     std::fs::create_dir_all(log_dir)?;
     let log_path = log_dir.join(file_name);
     rotate_if_too_large(&log_path)?;

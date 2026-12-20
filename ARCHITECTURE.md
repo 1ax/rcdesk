@@ -13,14 +13,14 @@ fps, аппаратное кодирование. Ориентир — Chrome Re
 масштаб не проектируем, но не закрываем: авторизация и сигналинг делаются так,
 чтобы добавить учётки и подписи кода без переписывания.
 
-Не делаем (пока): Linux-хост, нативные клиенты. Мобильный браузер (iOS Safari, Android Chrome) — полноценный
+Не делаем (пока): нативные клиенты. Мобильный браузер (iOS Safari, Android Chrome) — полноценный
 клиент с сенсорным вводом и экранной клавиатурой (слайс H), без отдельного приложения.
 
 ## 2. Стек и обоснование
 
 | Слой | Выбор | Почему |
 |---|---|---|
-| Хост-агент | **Rust**, один код для macOS и Windows | Единственный вариант «один бинарник, нативная скорость, без рантайма» с живыми крейтами под захват, кодек, WebRTC и ввод. Go требует cgo под ScreenCaptureKit/DirectX; Electron — 200 МБ и лишний слой. |
+| Хост-агент | **Rust**, один код для macOS, Windows и Ubuntu/X11 | Единственный вариант «один бинарник, нативная скорость, без рантайма» с живыми крейтами под захват, кодек, WebRTC и ввод. Go требует cgo под ScreenCaptureKit/DirectX; Electron — 200 МБ и лишний слой. |
 | Захват экрана | `scap` (ScreenCaptureKit на macOS, Windows Graphics Capture на Windows); на Windows запасной **GDI** (`BitBlt`); на Linux **X11** `GetImage` + DAMAGE (`x11rb`) | Единый API поверх нативных zero-copy захватов. Используется в проде (Cap.so). Если упрёмся — прямые `screencapturekit` / `windows-capture`. WGC требует Direct3D 11 у драйвера; на легаси-драйверах и в ВМ хост сам уходит на GDI (`--capture auto`, слайс 2.1). |
 | Кодек, запасной | `openh264` (Cisco, программный) | Портативно, лицензионно чисто, достаточно для 1080p30 на M4/современном x64. Запасной путь, если нативный кодер не создался, и единственный вне macOS/Windows. Потолок QP 30 по умолчанию (`--max-qp`) против размытого текста. |
 | Кодек, аппаратный | VideoToolbox (macOS) через `objc2-video-toolbox`; Media Foundation H.264 MFT (Windows) через `windows` (слайс 2.2) | Аппаратное кодирование без зависимости от ffmpeg. `--encoder auto`: VT на macOS; на Windows — любой MFT, аппаратный первым, программный Microsoft вторым (на стенде он быстрее и резче openh264, слайс 2.2); при ошибке создания — откат на openh264. Кодер сам конвертирует `RawFrame` в свой вход (VT и MF — NV12, openh264 — I420). |
@@ -336,6 +336,8 @@ TURN-креды (TTL 2 ч по умолчанию, `RCDESK_TURN_TTL_SECS`) вы�
 - **Data channels** (SCTP):
   - `input` — надёжный, упорядоченный: клавиши, кнопки мыши, колесо; буфер обмена клиент → хост
     (`ClipboardText` в одном потоке с клавишами: буфер хоста обновлён строго до следующего Cmd+V).
+    PNG-изображения в обе стороны идут как `ClipboardImageStart`/`Chunk`/`End`; base64-чанки по 512
+    байт исходных данных на `input`/`control`, лимит собранного PNG 16 МиБ.
   - `pointer` — `ordered: false, maxRetransmits: 0`: движения мыши (потерянное
     движение не важно, следующее его заменит).
   - `control` — надёжный: буфер обмена хост → клиент, смена монитора, качество, курсор, пинг, статус ввода,
@@ -346,7 +348,8 @@ TURN-креды (TTL 2 ч по умолчанию, `RCDESK_TURN_TTL_SECS`) вы�
     последнему `start` от той же стороны; id клиента с 1, хоста с `0x8000_0000`. На хосте канал обслуживает своя
     задача `files::run`, мимо `handle_session_event`.
     **Решения владельца 2026-10-09:** клиент → хост — кнопка «Отправить файлы» и перетаскивание на видео, файлы
-    в системные «Загрузки» хоста (Windows — `FOLDERID_Downloads`), запись в `.rcdesk-part` + имя-заглушка через
+    в системные «Загрузки» хоста (Windows — `FOLDERID_Downloads`; Linux — `XDG_DOWNLOAD_DIR` из
+    `user-dirs.dirs`, иначе `$HOME/Downloads`), запись в `.rcdesk-part` + имя-заглушка через
     `create_new`, чистка имени и суффикс `(N)`, в буфер хоста не кладутся; хост → клиент — файлы, скопированные в
     буфер хоста (Cmd/Ctrl+C в Finder/Проводнике внутри сеанса): наблюдатель буфера отдаёт список файлов вместо
     текста, клиент показывает «Скачать (N)», файл собирается в `Blob` (лимит 2 ГиБ на скачивание); папки не
@@ -605,7 +608,9 @@ Windows-хост обрабатывает пересланное Alt+Shift са�
 
 **Спящий дисплей (слайс 4.6a).** Пока дисплей Mac спит, SCK не видит ни одного экрана. `start_session` объявляет
 активность пользователя (`IOPMAssertionDeclareUserActivity`, как конкуренты) и ждёт дисплей до 5 с с шагом 250 мс;
-`SessionActivity` держит `IdleDisplaySleepDisabled` весь сеанс. Windows — no-op.
+`SessionActivity` держит `IdleDisplaySleepDisabled` весь сеанс. Windows — no-op в этом пути, Linux —
+`systemd-inhibit --what=sleep:idle --mode=block`, дочерний процесс и lock живут в session guard до
+отключения; отказ logind/polkit логируется и не рвёт сеанс.
 
 Если инжектор ввода не поднялся (macOS без «Универсального доступа», `serve --no-input`), сеанс не
 гаснет: хост подставляет `NoopInjector` и при открытии `control` шлёт `InputStatus { available: false,
@@ -691,7 +696,13 @@ GDI пересоздаёт DC/DIB, сбой `BitBlt` при переключен
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` на Windows —
 `platform::{macos,windows}::autostart`, включается пунктом меню агента «Start
 at login» или `rcdesk-host autostart on`. `launchctl` не вызывается: файл
-только пишется/удаляется, эффект — со следующего входа.
+только пишется/удаляется, эффект — со следующего входа. На Linux без трея
+`platform::linux::autostart` пишет `~/.config/systemd/user/rcdesk.service` с
+`ExecStart=<rcdesk-host> serve --server wss://rcdesk.app/ws` и вызывает
+`systemctl --user daemon-reload` + `enable --now`; `off` — `disable --now`.
+Команды on/restore требуют `DISPLAY`/`WAYLAND_DISPLAY` и `XDG_RUNTIME_DIR`,
+поэтому запускаются из GUI-сессии с пользовательской шиной. Пакет также
+ставит `/usr/lib/systemd/user/rcdesk.service`; автозапуск по умолчанию выключен.
 
 Полный режим macOS (D51, решения владельца 2026-10-21): один системный LaunchAgent
 `/Library/LaunchAgents/app.rcdesk.agent.plist` (`LimitLoadToSessionType = [Aqua, LoginWindow]`,
@@ -984,6 +995,7 @@ AD-3 (сделано): `Authenticated.ad_user` — имя вошедшего (`d
 | `.cargo/audit.toml`: игнор RUSTSEC-2026-0387 (2026-10-24) | host (транзитивно: `crypto-bigint` 0.5.5 ← `elliptic-curve` 0.13 ← `p256` ← `rtc-dtls`) | утечка по времени в «постоянных по времени» операциях, исправлено только в 0.7.6 (несовместимо, нужен `elliptic-curve` 0.14 в webrtc-rs). Сервер не затронут, OPAQUE на Ristretto255; эксплуатация требует замеров на самом хосте. Снять вместе с переходом на webrtc 0.21 (D72), если там уже `elliptic-curve` 0.14 |
 | rtc-turn 0.20.5 (своя копия в `vendor/rtc-turn`, `[patch.crates-io]`) | host (транзитивно через `webrtc`) | одна правка (D75): на 438 Stale Nonce повторить ChannelBind/Refresh/CreatePermission с новым nonce, привязку канала не удалять. coturn 4.18 (stateless nonce) периодически отвечает 438; без правки relay-сеанс рвётся на ~600-й секунде (`no binding found for channel`), аллокация теряется (437). Убрать, когда исправят upstream (в 0.21.1 то же); см. `vendor/rtc-turn/RCDESK-PATCH.md` |
 | scap 0.0.8 (своя копия в `vendor/scap`, `[patch.crates-io]`) | host (macOS/Windows) | захват экрана; NV12 на macOS, BGRA на Windows. Одна правка: `Capturer::get_next_frame_timeout` — без неё `rx.recv()` SCK/WGC не разбудить при остановке на статичном экране (слайс A). Убрать, когда upstream даст таймаут; см. `vendor/scap/RCDESK-PATCH.md` |
+| XDG data/state | host (Linux) | `$XDG_DATA_HOME/rcdesk` (иначе `~/.local/share/rcdesk`) и `$XDG_STATE_HOME/rcdesk` (иначе `~/.local/state/rcdesk`); каталоги принудительно `0700`, секреты `0600`. `.deb` ставит только консольный `rcdesk-host` и systemd user-unit; трей и самообновление не входят в базовый пакет |
 | x11rb 0.13.2 (damage, randr, xfixes, xtest) | host (Linux) | X11 GetImage-захват, RandR-дисплеи, DAMAGE и курсор; ввод идёт через x11rb backend enigo (XTest). Версия уже в графе через enigo/arboard, дополнительная native-зависимость не нужна |
 | openh264 0.9 (source) | host | H.264 программный + SIMD-конверсия BGRA→I420 |
 | openh264-sys2 0.9 | host | сырые FFI-типы (`ENCODER_OPTION_BITRATE`, `SBitrateInfo`), которые `openh264` не реэкспортирует — смена битрейта/fps на живом кодере через `Encoder::raw_api` (слайс 2.3). Та же 0.9.9, что уже в графе |
@@ -996,7 +1008,8 @@ AD-3 (сделано): `Authenticated.ad_user` — имя вошедшего (`d
 | windows 0.61 | host (Windows) | курсор (GetCursorInfo/GetIconInfo/GetDIBits), клавиатура (`SendInput`, `MapVirtualKeyW`), GDI-захват (`BitBlt`, `CreateDIBSection`), проба D3D 11 (`D3D11CreateDevice`; фича Dxgi нужна из-за cfg-гейта), DPI (`SetProcessDpiAwarenessContext`), Media Foundation H.264 MFT (`Win32_Media_MediaFoundation`; `Win32_System_{Com,Ole,Variant}` — COM-инициализация и `VARIANT` для `ICodecAPI::SetValue`; MTA на время жизни кодера — `CoIncrementMTAUsage`), таймер 1 мс на время видеоконвейера (`Win32_Media` — `timeBeginPeriod`/`timeEndPeriod`, V-3, `platform::windows::timer`), буфер обмена (`Win32_System_DataExchange` — `GetClipboardSequenceNumber`, 2.5b), папка «Загрузки» (`Win32_UI_Shell` — `SHGetKnownFolderPath`, 3.4a), полный режим (4.1a): `Win32_System_Services` — SCM, `CreateServiceW`/`StartServiceCtrlDispatcherW`, служба SYSTEM `rcdesk`; `Win32_System_RemoteDesktop` — `WTSGetActiveConsoleSessionId`, активная консольная сессия для помощника; `Win32_System_JobObjects` — Job с `KILL_ON_JOB_CLOSE`, помощник не переживает службу; `Win32_Security_Authorization` — SDDL и `SetNamedSecurityInfoW`, защищённый DACL (SYSTEM + Administrators) на `%ProgramData%\rcdesk`. Та же версия, что у windows-capture; Wake-on-LAN (W2): `Win32_NetworkManagement_IpHelper` — `GetAdaptersAddresses`, `Win32_NetworkManagement_Ndis` — `IF_OPER_STATUS` в `IP_ADAPTER_ADDRESSES_LH`, `Win32_Networking_WinSock` — `SOCKET_ADDRESS`/`SOCKADDR_IN` (`platform::windows::netifs`) |
 | enigo 0.6 | host (macOS/Windows/Linux) | инъекция ввода: macOS — `raw()` = CGKeyCode; Linux — XTest через x11rb backend, `raw()` = X11 keycode (evdev + 8), `text()` = Unicode; Windows — только мышь/колесо (`raw()` не принимает E0-префикс, клавиши идут через свой `SendInput`); `main_display()` для масштаба координат |
 | objc2-core-foundation, objc2-core-video, objc2-core-media, objc2-video-toolbox 0.3 | host (macOS) | VideoToolbox: `VTCompressionSession`, `CVPixelBuffer` (NV12 без конверсии), `CMSampleBuffer`/`CMBlockBuffer` (AVCC → Annex-B), CF-словари свойств, `CVPixelBufferPool` — пул IOSurface-буферов на вход кодера (слайс F3). Минимальные фичи, без objc2-классов; сидят на тех же objc2 0.6 / core-foundation 0.3, что enigo |
-| arboard 3.7 (default-features = false) | host (macOS/Windows) | текст буфера обмена (2.5); изменения — по счётчику ОС (NSPasteboard changeCount / GetClipboardSequenceNumber); список скопированных файлов `get().file_list()` для скачивания с хоста (3.4c) |
+| arboard 3.7 (default-features = false; Linux + `image-data`) | host (macOS/Windows/Linux) | текст буфера обмена (2.5); изменения — по счётчику ОС (NSPasteboard changeCount / GetClipboardSequenceNumber) либо XFIXES SelectionNotify на Linux; список скопированных файлов `get().file_list()`/`text/uri-list` для скачивания с хоста (3.4c); RGBA↔PNG на Linux |
+| image 0.25 (default-features = false, `png`) | host (Linux) | PNG-кодирование/декодирование изображений буфера; та же версия и фича, что у arboard `image-data`; декодирование с лимитами размеров и выделения памяти |
 | tray-icon 0.26 (default-features = false) | host (macOS/Windows) | трей/меню-бар `rcdesk-agent` (2.6c): иконка + меню через реэкспорт `tray_icon::menu` (`muda`, без отдельной зависимости). Без winit/tao — свой минимальный цикл событий (`platform::{macos,windows}::event_loop`) |
 | vite 8, typescript 7, vitest 5 | web | сборка, типы, тесты; `vite.config.ts` использует `defineConfig` из `vitest/config` |
 | rusqlite 0.42 (bundled) | server | постоянное состояние сигналинга: устройства, владельцы, привязки (слайс 3.1); SQLite статически в бинарнике, файл в томе `/data`; 0.40 → 0.42 2026-11-11 из-за RUSTSEC-2026-0459 (встроенный SQLite < 3.54) |
