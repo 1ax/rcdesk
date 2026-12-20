@@ -482,7 +482,7 @@ mod tests {
     fn packaged_linux_unit_matches_generated_unit() {
         assert_eq!(
             generate_linux_unit(Path::new("/usr/bin/rcdesk-host")),
-            include_str!("../../../installer/linux/rcdesk.service")
+            include_str!("../../../installer/linux/rcdesk.service").replace("\r\n", "\n")
         );
     }
 

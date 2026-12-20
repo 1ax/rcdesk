@@ -8,31 +8,31 @@ import type { UpdateState } from "./UpdateState";
  * A single `control`-channel message, JSON-encoded on the wire (see
  * ARCHITECTURE.md §5).
  */
-export type ControlMessage = { "type": "cursor_shape", width: number, height: number, hotspot_x: number, hotspot_y: number, scale: number, rgba: string, } | { "type": "cursor_hidden" } | { "type": "cursor_position", x: number, y: number, } | { "type": "ping", ts: number, } | { "type": "pong", ts: number, } | { "type": "quality", bitrate_kbps: number, fps: number, reason: string, } | { "type": "displays", displays: Array<DisplayEntry>, current: number, } | { "type": "select_display", id: number, } | { "type": "input_status", available: boolean, reason: string | null, } | { "type": "input_blocked", blocked: boolean, reason: string | null, } | { "type": "clipboard_text", text: string, } | { "type": "clipboard_image_start", id: number, size: number, } | { "type": "clipboard_image_chunk", id: number, data: string, } | { "type": "clipboard_image_end", id: number, } | { "type": "set_quality", preset: QualityPreset, } | { "type": "host_info", os: HostOs, files_enabled: boolean,
+export type ControlMessage = { "type": "cursor_shape", width: number, height: number, hotspot_x: number, hotspot_y: number, scale: number, rgba: string, } | { "type": "cursor_hidden" } | { "type": "cursor_position", x: number, y: number, } | { "type": "ping", ts: number, } | { "type": "pong", ts: number, } | { "type": "quality", bitrate_kbps: number, fps: number, reason: string, } | { "type": "displays", displays: Array<DisplayEntry>, current: number, } | { "type": "select_display", id: number, } | { "type": "input_status", available: boolean, reason: string | null, } | { "type": "input_blocked", blocked: boolean, reason: string | null, } | { "type": "clipboard_text", text: string, } | { "type": "clipboard_image_start", id: number, size: number, } | { "type": "clipboard_image_chunk", id: number, data: string, } | { "type": "clipboard_image_end", id: number, } | { "type": "set_quality", preset: QualityPreset, } | { "type": "host_info", os: HostOs, files_enabled: boolean, 
 /**
  * Шторка доступна на этом хосте (слайс 4.2c) -- сейчас только
  * агент macOS. Клиент показывает кнопку шторки только при `true`.
  */
-curtain_available: boolean,
+curtain_available: boolean, 
 /**
  * Хост умеет переключать раскладку клавиатуры (слайс 4.6c) --
  * сейчас только агент macOS. Старый JSON без поля -- `false`.
  */
-input_source_available: boolean,
+input_source_available: boolean, 
 /**
  * Версия хоста `X.Y.Z` (слайс D50a); старые хосты поле не шлют.
  */
-version: string | null,
+version: string | null, 
 /**
  * Хост умеет обновиться из сеанса (слайс D50d). Старый JSON без
  * поля -- `false`.
  */
-update_available: boolean,
+update_available: boolean, 
 /**
  * Хост умеет послать Ctrl+Alt+Del (слайс D46) -- только полный
  * режим Windows. Старый JSON без поля -- `false`.
  */
-ctrl_alt_del_available: boolean,
+ctrl_alt_del_available: boolean, 
 /**
  * Хост умеет режим просмотра (слайс VM-1): есть ввод, который можно
  * отключить. Старый JSON без поля -- `false`.
