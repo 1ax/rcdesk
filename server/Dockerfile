@@ -13,7 +13,7 @@ COPY web/ ./
 COPY infra/local/ /infra/local/
 RUN npm run build
 
-FROM rust:1.98.1-bookworm AS builder
+FROM rust:1.100.0-bookworm AS builder
 WORKDIR /app
 
 COPY Cargo.toml Cargo.lock ./
