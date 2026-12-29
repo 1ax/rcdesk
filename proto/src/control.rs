@@ -40,8 +40,9 @@ pub enum QualityPreset {
 /// The host's operating system, as reported in `ControlMessage::HostInfo`
 /// (slice 3.5f). Used by the client to decide whether Cmd should be remapped
 /// to Ctrl (`web/src/keyRemap.ts`'s `cmdAsCtrlApplies`: a Mac client talking
-/// to a Windows host, where the physical Cmd key would otherwise arrive as
-/// the Windows key -- see that module's doc comment for the full story).
+/// to a Windows or Linux host, where the physical Cmd key would otherwise
+/// arrive as the Windows/Super key -- see that module's doc comment for the
+/// full story).
 /// `Linux` identifies Linux hosts; `Other` covers the remaining targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]

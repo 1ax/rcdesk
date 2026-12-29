@@ -43,8 +43,9 @@ describe("isMacClient", () => {
 });
 
 describe("cmdAsCtrlApplies", () => {
-  it("applies only for a Mac client talking to a Windows host", () => {
+  it("applies for a Mac client talking to a Windows or Linux host", () => {
     expect(cmdAsCtrlApplies(true, "windows")).toBe(true);
+    expect(cmdAsCtrlApplies(true, "linux")).toBe(true);
   });
 
   it("does not apply for a non-Mac client", () => {
@@ -56,7 +57,6 @@ describe("cmdAsCtrlApplies", () => {
   });
 
   it("does not apply for an unknown ('other') host", () => {
-    expect(cmdAsCtrlApplies(true, "linux")).toBe(false);
     expect(cmdAsCtrlApplies(true, "other")).toBe(false);
   });
 
@@ -69,6 +69,11 @@ describe("keyRemapMode", () => {
   it("Mac client + windows host", () => {
     expect(keyRemapMode(true, "windows", true)).toBe("cmd-as-ctrl");
     expect(keyRemapMode(true, "windows", false)).toBe("none");
+  });
+
+  it("Mac client + linux host", () => {
+    expect(keyRemapMode(true, "linux", true)).toBe("cmd-as-ctrl");
+    expect(keyRemapMode(true, "linux", false)).toBe("none");
   });
 
   it("non-Mac client + macos host", () => {

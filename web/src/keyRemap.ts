@@ -6,11 +6,10 @@
 //
 // Why this exists: a Mac keyboard's Cmd key reports as `MetaLeft`/`MetaRight`
 // (`KeyboardEvent.code`), which `host/src/input/keymap.rs` maps straight to
-// the Windows key on a Windows host -- so Cmd+C/V/Z don't behave like their
-// Mac equivalents, and a bare Cmd press opens the Start menu. Remapping
-// `MetaLeft`/`MetaRight` to `ControlLeft`/`ControlRight` on the wire (only
-// for a Mac client talking to a Windows host -- everywhere else the host
-// already interprets the physical key correctly) fixes both.
+// the Windows/Super key on a Windows or Linux host -- so Cmd+C/V/Z don't
+// behave like their Mac equivalents, and a bare Cmd press opens the Start
+// menu or Activities overview. Remapping `MetaLeft`/`MetaRight` to
+// `ControlLeft`/`ControlRight` on the wire fixes both.
 
 import type { HostOs } from "./generated/HostOs";
 
@@ -43,17 +42,17 @@ export function isMacClient(nav: NavigatorLike): boolean {
 }
 
 /** Whether the "Cmd как Ctrl" setting has any effect for this session: only
- * a Mac client talking to a Windows host needs it -- a Windows/Linux client
- * has no Cmd key to begin with, and a Mac host already expects Cmd. `hostOs`
- * is `null` before the host's `ControlMessage::HostInfo` has arrived
+ * a Mac client talking to a Windows or Linux host needs it -- a Windows/Linux
+ * client has no Cmd key to begin with, and a Mac host already expects Cmd.
+ * `hostOs` is `null` before the host's `ControlMessage::HostInfo` has arrived
  * (`app.ts` hides the toggle until then). */
 export function cmdAsCtrlApplies(clientIsMac: boolean, hostOs: HostOs | null): boolean {
-  return clientIsMac && hostOs === "windows";
+  return clientIsMac && (hostOs === "windows" || hostOs === "linux");
 }
 
 /** How modifier codes are rewritten on the wire (slice 4.6e generalises 3.5f):
  * - `none`: pass-through;
- * - `cmd-as-ctrl`: Mac client -> Windows host, Meta becomes Control;
+ * - `cmd-as-ctrl`: Mac client -> Windows/Linux host, Meta becomes Control;
  * - `ctrl-as-cmd`: non-Mac client -> Mac host, Control and Meta are SWAPPED
  *   (Ctrl acts as Cmd, the Win key acts as Ctrl, so a real Mac Ctrl stays
  *   reachable for Ctrl+Space, terminal Ctrl+C and the like). */
@@ -67,7 +66,7 @@ export function keyRemapMode(
   enabled: boolean,
 ): KeyRemapMode {
   if (!enabled) return "none";
-  if (clientIsMac && hostOs === "windows") return "cmd-as-ctrl";
+  if (clientIsMac && (hostOs === "windows" || hostOs === "linux")) return "cmd-as-ctrl";
   if (!clientIsMac && hostOs === "macos") return "ctrl-as-cmd";
   return "none";
 }

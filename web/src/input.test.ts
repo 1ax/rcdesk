@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { KeyMessageGate, keyToMessage, mapPointer, normalizeWheel, unmapPointer } from "./input";
+import { keyRemapMode } from "./keyRemap";
 import type { InputMessage } from "./generated/InputMessage";
 
 describe("mapPointer", () => {
@@ -146,6 +147,21 @@ describe("keyToMessage", () => {
       code: "ControlRight",
       pressed: false,
     });
+  });
+
+  it("sends Cmd+V from a Mac as a balanced Ctrl+V sequence on Linux", () => {
+    const mode = keyRemapMode(true, "linux", true);
+    expect([
+      keyToMessage("MetaLeft", true, false, mode),
+      keyToMessage("KeyV", true, false, mode),
+      keyToMessage("KeyV", false, false, mode),
+      keyToMessage("MetaLeft", false, false, mode),
+    ]).toEqual([
+      { type: "key", code: "ControlLeft", pressed: true },
+      { type: "key", code: "KeyV", pressed: true },
+      { type: "key", code: "KeyV", pressed: false },
+      { type: "key", code: "ControlLeft", pressed: false },
+    ]);
   });
 
   it("leaves Meta codes alone in none mode or when omitted", () => {
