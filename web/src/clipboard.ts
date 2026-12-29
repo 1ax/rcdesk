@@ -324,7 +324,23 @@ export class ClipboardBridge {
    * within-limit text, sends it to the host -- used both before forwarding
    * a paste shortcut (decision 2a) and on `clipboardchange` (decision 2b,
    * via `onLocalClipboardChange`). Never rejects. */
-  private async trySyncClipboardText(noteOnSend = false, force = false): Promise<void> {
+  private async trySyncClipboardText(noteOnSend = false, force = false, textFirst = false): Promise<void> {
+    const syncText = async (): Promise<void> => {
+      const text = await this.deps.readText();
+      if (text.length === 0) return;
+      if (exceedsLimit(text)) {
+        warnTooLarge(this.deps, text);
+        return;
+      }
+      if (!force && text === this.lastText) return;
+      this.deps.send({ type: "clipboard_text", text });
+      this.lastText = text;
+      this.lastImageKey = null;
+      if (noteOnSend) this.deps.notify(CLIENT_CLIPBOARD_NOTE);
+    };
+    // Safari requires readText() to start directly inside the Cmd+V gesture.
+    // Awaiting clipboard.read() for an image first can consume that activation.
+    if (textFirst) return syncText();
     if (this.deps.readImage) {
       const image = await this.deps.readImage().catch(() => null);
       if (image) {
@@ -349,17 +365,7 @@ export class ClipboardBridge {
         return;
       }
     }
-    const text = await this.deps.readText();
-    if (text.length === 0) return;
-    if (exceedsLimit(text)) {
-      warnTooLarge(this.deps, text);
-      return;
-    }
-    if (!force && text === this.lastText) return;
-    this.deps.send({ type: "clipboard_text", text });
-    this.lastText = text;
-    this.lastImageKey = null;
-    if (noteOnSend) this.deps.notify(CLIENT_CLIPBOARD_NOTE);
+    await syncText();
   }
 
   /** client -> host on the user's explicit or implicit request (slice H5-9:
@@ -389,7 +395,7 @@ export class ClipboardBridge {
       // Sent even when equal to `lastText`: the host clipboard may have
       // changed since without telling us (files or an image copied there),
       // and the host itself skips a write that would change nothing.
-      this.trySyncClipboardText(false, true)
+      this.trySyncClipboardText(false, true, true)
         .catch(() => {
           // readText() rejected (e.g. no permission) -- proceed without a
           // clipboard_text, same as a timeout.

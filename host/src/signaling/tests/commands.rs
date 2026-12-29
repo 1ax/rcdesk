@@ -83,13 +83,7 @@ async fn clipboard_text_on_input_channel_is_applied_directly_not_routed() {
     )
     .await;
 
-    // Applied on the blocking pool (M-7): wait for it to land.
-    for _ in 0..200 {
-        if !fake_clipboard.set_calls().is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    // The awaited blocking-pool task has applied the clipboard before returning.
     assert_eq!(fake_clipboard.set_calls(), vec!["from client".to_string()]);
 
     if let Some(active) = active.take() {

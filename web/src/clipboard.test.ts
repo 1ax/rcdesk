@@ -321,6 +321,27 @@ describe("ClipboardBridge.syncBeforePaste", () => {
     expect(deps.send).toHaveBeenCalledWith({ type: "clipboard_text", text: "clipboard contents" } satisfies InputMessage);
   });
 
+  it("reads text before attempting an image read during the paste gesture", async () => {
+    const calls: string[] = [];
+    const deps = makeDeps({
+      readText: vi.fn().mockImplementation(async () => {
+        calls.push("text");
+        return "Safari clipboard";
+      }),
+      readImage: vi.fn().mockImplementation(async () => {
+        calls.push("image");
+        return null;
+      }),
+    });
+    const bridge = new ClipboardBridge(deps);
+
+    await bridge.syncBeforePaste();
+
+    expect(calls).toEqual(["text"]);
+    expect(deps.readImage).not.toHaveBeenCalled();
+    expect(deps.send).toHaveBeenCalledWith({ type: "clipboard_text", text: "Safari clipboard" });
+  });
+
   it("sends even when the text matches lastText (host clipboard may have changed since)", async () => {
     const deps = makeDeps({ readText: vi.fn().mockResolvedValue("same text") });
     const bridge = new ClipboardBridge(deps);

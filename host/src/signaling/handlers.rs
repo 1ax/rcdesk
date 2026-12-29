@@ -1230,10 +1230,9 @@ pub(super) async fn on_data_channel_message(
                 match serde_json::from_slice::<proto::input::InputMessage>(&data) {
                     // `ClipboardText` is never routed through
                     // `InputRouter` like every other input message
-                    // (slice 2.5b); it is applied on a blocking-pool
-                    // thread so a busy clipboard watcher cannot stall
-                    // this loop (M-7). Never
-                    // logged with its text -- length only (privacy).
+                    // (slice 2.5b); it is applied and awaited on a
+                    // blocking-pool thread before the next input message.
+                    // Never logged with its text -- length only (privacy).
                     Ok(proto::input::InputMessage::ClipboardText { text }) => {
                         if label == "pointer" {
                             tracing::warn!(
@@ -1242,7 +1241,7 @@ pub(super) async fn on_data_channel_message(
                                 "clipboard_text on the unordered pointer channel, ignoring"
                             );
                         } else if let Some(active) = active.as_ref() {
-                            apply_remote_clipboard_text(active.clipboard.clone(), text);
+                            apply_remote_clipboard_text(active.clipboard.clone(), text).await;
                         }
                     }
                     Ok(proto::input::InputMessage::ClipboardImageStart { id, size }) => {
@@ -1292,6 +1291,7 @@ pub(super) async fn on_data_channel_message(
                             match image {
                                 Some(png) => {
                                     apply_remote_clipboard_image(active.clipboard.clone(), png)
+                                        .await
                                 }
                                 None => tracing::warn!(id, "incomplete clipboard image transfer"),
                             }
@@ -1580,17 +1580,23 @@ async fn on_data_channel_open(label: String, ctx: &HostContext, active: &Option<
 /// Applies an incoming `InputMessage::ClipboardText` (client -> host) to the
 /// session's clipboard, if clipboard sync is available for it. The mutex is
 /// also held by the clipboard watcher thread during `poll()` (on Windows up
-/// to ~1 s), so the work runs on `spawn_blocking` and is not awaited: the
-/// signaling loop must not stall (M-7). `clipboard` is `None` when
-/// `HostContext::build_clipboard` was `None` (`serve --no-clipboard`) or the
-/// builder failed for this session; `text` is never logged (privacy).
-fn apply_remote_clipboard_text(clipboard: Option<Arc<Mutex<ClipboardSync>>>, text: String) {
+/// to ~1 s), so the work runs on `spawn_blocking`. The caller awaits it before
+/// routing the next input message: the ordered channel alone cannot order a
+/// later Ctrl+V against clipboard work that is still queued on another thread.
+/// `clipboard` is `None` when `HostContext::build_clipboard` was `None`
+/// (`serve --no-clipboard`) or the builder failed for this session; `text` is
+/// never logged (privacy).
+async fn apply_remote_clipboard_text(clipboard: Option<Arc<Mutex<ClipboardSync>>>, text: String) {
     match clipboard {
         Some(sync) => {
-            drop(tokio::task::spawn_blocking(move || {
+            if let Err(err) = tokio::task::spawn_blocking(move || {
                 let mut sync = sync.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 sync.apply_remote(&text);
-            }));
+            })
+            .await
+            {
+                tracing::warn!(?err, "failed to apply incoming clipboard text");
+            }
         }
         None => {
             tracing::debug!(
@@ -1601,13 +1607,17 @@ fn apply_remote_clipboard_text(clipboard: Option<Arc<Mutex<ClipboardSync>>>, tex
     }
 }
 
-fn apply_remote_clipboard_image(clipboard: Option<Arc<Mutex<ClipboardSync>>>, png: Vec<u8>) {
+async fn apply_remote_clipboard_image(clipboard: Option<Arc<Mutex<ClipboardSync>>>, png: Vec<u8>) {
     match clipboard {
         Some(sync) => {
-            drop(tokio::task::spawn_blocking(move || {
+            if let Err(err) = tokio::task::spawn_blocking(move || {
                 let mut sync = sync.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 sync.apply_remote_image(&png);
-            }));
+            })
+            .await
+            {
+                tracing::warn!(?err, "failed to apply incoming clipboard image");
+            }
         }
         None => {
             tracing::debug!(

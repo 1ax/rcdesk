@@ -47,7 +47,8 @@ export interface ClipboardUi {
   onHostImageStart: (id: number, size: number) => void;
   onHostImageChunk: (id: number, data: string) => void;
   onHostImageEnd: (id: number) => void;
-  /** Before a paste: syncs the client clipboard to the host first. */
+  /** Before a paste: syncs the client clipboard to the host first, including
+   * when automatic clipboard sync is disabled. */
   syncBeforePaste: () => Promise<void>;
   /** A copy shortcut was pressed: starts the deferred copy (Safari). */
   beginDeferredCopy: () => void;
@@ -115,55 +116,60 @@ export function createClipboardUi(deps: ClipboardUiDeps): ClipboardUi {
 
   /** Creates the `ClipboardBridge` and its listeners (slice E4: only when
    * the user enabled clipboard sync; also called on toggle mid-session). */
+  function createClipboardBridge(): ClipboardBridge | null {
+    const clipboard = navigator.clipboard;
+    if (!clipboard) {
+      console.warn("navigator.clipboard unavailable; clipboard sync disabled");
+      return null;
+    }
+    return new ClipboardBridge({
+      writeText: (text) => clipboard.writeText(text),
+      readText: () => clipboard.readText(),
+      writeImage: (blob) => clipboard.write([new ClipboardItem({ "image/png": blob })]),
+      readImage: async () => {
+        const items = await clipboard.read();
+        for (const item of items) {
+          if (item.types.includes("image/png")) return item.getType("image/png");
+        }
+        return null;
+      },
+      // The deferred `ClipboardItem` write (decision 3) is a
+      // Safari-only trick -- Chrome already gets the same result from
+      // `writeText` in `onHostText` (decision 1b).
+      writeDeferred: isSafari(navigator.userAgent)
+        ? (blob) => clipboard.write([new ClipboardItem({ "text/plain": blob })])
+        : undefined,
+      send: (msg) => {
+        const inputChannel = deps.getInputChannel();
+        if (inputChannel?.readyState === "open") {
+          inputChannel.send(JSON.stringify(msg));
+        }
+      },
+      notify: (note) => showClipboardNote(note),
+      setTimeout: (handler, ms) => setTimeout(handler, ms),
+      clearTimeout: (handle) => clearTimeout(handle),
+    });
+  }
+
   function attachClipboardBridge(): void {
     if (clipboardBridge) return;
-    if (navigator.clipboard) {
-      const clipboard = navigator.clipboard;
-      clipboardBridge = new ClipboardBridge({
-        writeText: (text) => clipboard.writeText(text),
-        readText: () => clipboard.readText(),
-        writeImage: (blob) => clipboard.write([new ClipboardItem({ "image/png": blob })]),
-        readImage: async () => {
-          const items = await clipboard.read();
-          for (const item of items) {
-            if (item.types.includes("image/png")) return item.getType("image/png");
-          }
-          return null;
-        },
-        // The deferred `ClipboardItem` write (decision 3) is a
-        // Safari-only trick -- Chrome already gets the same result from
-        // `writeText` in `onHostText` (decision 1b).
-        writeDeferred: isSafari(navigator.userAgent)
-          ? (blob) => clipboard.write([new ClipboardItem({ "text/plain": blob })])
-          : undefined,
-        send: (msg) => {
-          const inputChannel = deps.getInputChannel();
-          if (inputChannel?.readyState === "open") {
-            inputChannel.send(JSON.stringify(msg));
-          }
-        },
-        notify: (note) => showClipboardNote(note),
-        setTimeout: (handler, ms) => setTimeout(handler, ms),
-        clearTimeout: (handle) => clearTimeout(handle),
-      });
-      // H5-16: armed only after coming back from another app (see the
-      // `visibilitychange` listener), not at session start -- otherwise the very
-      // first tap on the remote screen pops iOS's "Paste" prompt every session.
-      returnSyncArmed = false;
-      document.addEventListener("click", onClipboardReturnClick, true);
-      window.addEventListener("focus", onClipboardFocusOrGesture);
-      document.addEventListener("pointerdown", onClipboardFocusOrGesture, true);
-      // H5-17: a touch `pointerdown` carries no user activation on iOS
-      // (`writeText` -> NotAllowedError; measured in the simulator), `click` does
-      // -- without it the host's clipboard never reached the phone.
-      document.addEventListener("click", onClipboardFocusOrGesture, true);
-      document.addEventListener("keydown", onClipboardFocusOrGesture, true);
-      if ("onclipboardchange" in clipboard) {
-        clipboard.addEventListener("clipboardchange", onClipboardChange);
-        clipboardChangeAttached = true;
-      }
-    } else {
-      console.warn("navigator.clipboard unavailable; clipboard sync disabled");
+    clipboardBridge = createClipboardBridge();
+    if (!clipboardBridge) return;
+    // H5-16: armed only after coming back from another app (see the
+    // `visibilitychange` listener), not at session start -- otherwise the very
+    // first tap on the remote screen pops iOS's "Paste" prompt every session.
+    returnSyncArmed = false;
+    document.addEventListener("click", onClipboardReturnClick, true);
+    window.addEventListener("focus", onClipboardFocusOrGesture);
+    document.addEventListener("pointerdown", onClipboardFocusOrGesture, true);
+    // H5-17: a touch `pointerdown` carries no user activation on iOS
+    // (`writeText` -> NotAllowedError; measured in the simulator), `click` does
+    // -- without it the host's clipboard never reached the phone.
+    document.addEventListener("click", onClipboardFocusOrGesture, true);
+    document.addEventListener("keydown", onClipboardFocusOrGesture, true);
+    if ("onclipboardchange" in navigator.clipboard) {
+      navigator.clipboard.addEventListener("clipboardchange", onClipboardChange);
+      clipboardChangeAttached = true;
     }
   }
 
@@ -222,7 +228,7 @@ export function createClipboardUi(deps: ClipboardUiDeps): ClipboardUi {
     onHostImageStart: (id, size) => clipboardBridge?.onHostImageStart(id, size),
     onHostImageChunk: (id, data) => clipboardBridge?.onHostImageChunk(id, data),
     onHostImageEnd: (id) => clipboardBridge?.onHostImageEnd(id),
-    syncBeforePaste: () => clipboardBridge?.syncBeforePaste() ?? Promise.resolve(),
+    syncBeforePaste: () => (clipboardBridge ?? createClipboardBridge())?.syncBeforePaste() ?? Promise.resolve(),
     beginDeferredCopy: () => clipboardBridge?.beginDeferredCopy(),
   };
 }
