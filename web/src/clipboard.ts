@@ -42,10 +42,14 @@ export interface ShortcutKeyEvent {
   repeat: boolean;
 }
 
+export function isPasteChord(e: Omit<ShortcutKeyEvent, "repeat">): boolean {
+  return (e.metaKey || e.ctrlKey) && e.code === "KeyV" && !e.altKey;
+}
+
 /** Whether `e` is the paste shortcut (Cmd+V on macOS, Ctrl+V elsewhere) that
  * gates the key queue in `input.ts` -- see `ClipboardBridge.syncBeforePaste`. */
 export function isPasteShortcut(e: ShortcutKeyEvent): boolean {
-  return (e.metaKey || e.ctrlKey) && e.code === "KeyV" && !e.altKey && !e.repeat;
+  return isPasteChord(e) && !e.repeat;
 }
 
 /** Whether `e` is a copy/cut shortcut (Cmd/Ctrl+C or Cmd/Ctrl+X) -- in

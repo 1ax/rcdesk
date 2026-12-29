@@ -11,7 +11,7 @@
 
 import type { InputMessage } from "./generated/InputMessage";
 import type { PointerButton } from "./generated/PointerButton";
-import { isCopyShortcut, isPasteShortcut } from "./clipboard";
+import { isCopyShortcut, isPasteChord } from "./clipboard";
 import { remapCode, type KeyRemapMode } from "./keyRemap";
 import { createLayoutChord } from "./layoutChord";
 import type { TouchMode } from "./viewport";
@@ -547,15 +547,19 @@ export function attachInput(
     e.preventDefault();
     const msg = keyToMessage(e.code, true, e.repeat, getRemapMode?.());
 
-    if (msg && isPasteShortcut(e) && hooks?.beforePaste) {
-      // Open the gate *before* queueing this keydown, so it -- and every
-      // key event that lands while `beforePaste` is pending -- goes out
-      // strictly after whatever `beforePaste` itself sends (the host's
-      // `clipboard_text`, sent directly on the same `input` channel, see
-      // `ClipboardBridge.syncBeforePaste`), in arrival order.
+    // Safari can keep emitting Cmd+V repeats without delivering the matching
+    // keyup (notably around its clipboard permission UI). A paste is a single
+    // click, never a held key: suppress repeats and synthesize the release.
+    if (msg && e.repeat && isPasteChord(e)) return;
+
+    if (msg && isPasteChord(e)) {
+      if (e.repeat) return;
       keyGate.open();
       sendGatedInput(msg);
-      const wait = hooks.beforePaste();
+      const released = keyToMessage(e.code, false, false, getRemapMode?.());
+      if (released) sendGatedInput(released);
+      sendGatedInput({ type: "release_all" });
+      const wait = hooks?.beforePaste?.() ?? Promise.resolve();
       wait
         .catch(() => {
           // `syncBeforePaste` doesn't reject, but the gate must still open

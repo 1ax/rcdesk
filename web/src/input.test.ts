@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { KeyMessageGate, keyToMessage, mapPointer, normalizeWheel, unmapPointer } from "./input";
+import { describe, expect, it, vi } from "vitest";
+import { attachInput, KeyMessageGate, keyToMessage, mapPointer, normalizeWheel, unmapPointer } from "./input";
 import { keyRemapMode } from "./keyRemap";
 import type { InputMessage } from "./generated/InputMessage";
 
@@ -175,6 +175,51 @@ describe("keyToMessage", () => {
       code: "MetaLeft",
       pressed: true,
     });
+  });
+});
+
+describe("attachInput paste", () => {
+  it("sends one balanced paste click and ignores Safari auto-repeat", async () => {
+    const windowTarget = new EventTarget();
+    const documentTarget = Object.assign(new EventTarget(), { hidden: false });
+    vi.stubGlobal("window", windowTarget);
+    vi.stubGlobal("document", documentTarget);
+    try {
+      const video = Object.assign(new EventTarget(), {
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }),
+        videoWidth: 100,
+        videoHeight: 100,
+      }) as unknown as HTMLVideoElement;
+      const sent: InputMessage[] = [];
+      const input = {
+        readyState: "open",
+        send: vi.fn((data: string) => sent.push(JSON.parse(data) as InputMessage)),
+      } as unknown as RTCDataChannel;
+      const pointer = { readyState: "open", send: vi.fn() } as unknown as RTCDataChannel;
+      const detach = attachInput(video, { input, pointer }, { beforePaste: () => Promise.resolve() }, () => "cmd-as-ctrl");
+      const key = (type: string, code: string, metaKey: boolean, repeat = false): Event =>
+        Object.assign(new Event(type, { cancelable: true }), { code, metaKey, ctrlKey: false, altKey: false, repeat });
+
+      video.dispatchEvent(key("keydown", "MetaLeft", true));
+      video.dispatchEvent(key("keydown", "KeyV", true));
+      video.dispatchEvent(key("keydown", "KeyV", true, true));
+      video.dispatchEvent(key("keyup", "KeyV", true));
+      video.dispatchEvent(key("keyup", "MetaLeft", false));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(sent).toEqual([
+        { type: "key", code: "ControlLeft", pressed: true },
+        { type: "key", code: "KeyV", pressed: true },
+        { type: "key", code: "KeyV", pressed: false },
+        { type: "release_all" },
+        { type: "key", code: "KeyV", pressed: false },
+        { type: "key", code: "ControlLeft", pressed: false },
+      ]);
+      detach();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
